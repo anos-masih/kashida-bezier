@@ -1,50 +1,45 @@
-# kashida-bezier
+# kashida-bezier (v0.4.0)
 
-[https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue]
-[https://img.shields.io/badge/rust-2021-orange]
-[https://img.shields.io/badge/version-0.3.0-green]
+Pure-geometry, vector Bezier Kashida elongation engine for **any** Urdu, Arabic, or Persian TTF/OTF font — **no proprietary fonts bundled, no font patching**.
 
-Pure-Rust vector Bezier Kashida elongation engine for Urdu, Arabic,
-and Persian TTF/OTF fonts. Zero font patching, no proprietary fonts bundled.
+Repository: <https://github.com/anos-masih/kashida-bezier>
 
-Built alongside SafhaSaz: https://github.com/anos-masih/safhasaz
+## What's New in v0.4.0
 
-## Why?
+1. **`kashida-e-seen` curve replacement (`build_kashida_curve`)**: Replaces the 3 saw-tooth teeth (*dandane*) of initial/medial `س` and `ش` with **one** smooth, tapered sweeping cubic Bezier bowl and centers the 3-nuqta mark for `ش` above the curve apex. Final/isolated `س`/`ش` are excluded from naive tooth-slicing.
+2. **Positional / contextual awareness (`JoiningForm`)**: Implements Unicode Arabic/Urdu joining-type analysis (`Isolated`, `Initial`, `Medial`, `Final`) across clusters so only true sweeping finals (`ف`, `ق`, `ب`, `پ`, `ت`, `ٹ`, `ث`, `ک`, `گ`, `ی`, `ے`) and safe medial sweeps get stretched.
+3. **Curved tapered bridges (`bridge_curved_span`)**: Replaces flat horizontal line bridges at `cut_x` with shallow cubic Bezier dips that preserve subtle Nastaliq *qalam* thickness swell.
+4. **Per-word priority & cap**: Adds `max_stretches_per_word: usize` (default `1`) to `KashidaConfig` with calligraphic priority scoring.
+5. **Updated dependencies**: `rustybuzz = "0.20"`, `ttf-parser = "0.25"`.
 
-Most Nastaliq fonts (Noto Nastaliq Urdu, Nafees Nastaleeq, Jameel Noori)
-lack OpenType `swsh`, `cswh`, `jalt`, and `kash` features and ignore `U+0640`.
-`kashida-bezier` elongates shaped glyph Bezier outlines directly at runtime.
+## API (SafhaSaz-compatible)
 
-## How It Works
+```rust
+use kashida_bezier::{apply_vector_kashida, shape_rtl};
+use rustybuzz::Face;
 
-1. Finds the main connected stroke and protects inner counters (`ف ق ص ض`).
-2. Selects vertical cut lines with exactly 2 shallow crossings.
-3. Splits curves via de Casteljau subdivision and shifts right geometry +
-   `x_advance` by `+stretch_dx`.
-4. Centers embedded dots and zero-advance mark glyphs over stretched bowls.
+let font_bytes = std::fs::read("path/to/NotoNastaliqUrdu-Regular.ttf")?;
+let face = Face::from_slice(&font_bytes, 0).expect("valid font");
 
-## Benchmarks (`NotoNastaliqUrdu-Regular.ttf`, 1000 upem)
+let text = "پرستش";
+let (mut glyphs, infos) = shape_rtl(&face, text);
+let stretched = apply_vector_kashida(&face, &mut glyphs, &infos, text, 0.8);
+```
 
-| Word | 0.0 width | 0.4 width / time | 0.8 width / time |
-|---|---|---|---|
-| کوائف | 2490 | 2850 / 124 us | 3210 / 95 us |
-| سلام | 1765 | 2035 / 114 us | 2305 / 53 us |
-| پاکستان | 2737 | 3134 / 323 us | 3532 / 299 us |
-| انصاف | 2803 | 3466 / 249 us | 4130 / 240 us |
+## Visual Preview CLI
 
-## Usage
+Shapes `شکر`, `پرستار`, `پرستش`, `سچائی`, `کوائف`, `سلام`, `پاکستان`, and `انصاف` at `strength = 0.0, 0.4, 0.8`:
 
-In `Cargo.toml`:
+```sh
+cargo run --release --bin kashida-preview -- /path/to/NotoNastaliqUrdu-Regular.ttf kashida_v040_preview.html
+```
 
-    kashida-bezier = { git = "https://github.com/anos-masih/kashida-bezier", tag = "v0.3.0" }
-    rustybuzz = "0.20"
-    ttf-parser = "0.25"
+## Tests
 
-## Preview & Tests
-
-    cargo test
-    cargo run --release --bin kashida-preview -- /path/to/font.ttf preview.html
+```sh
+cargo test
+```
 
 ## License
 
-Dual-licensed under MIT (`LICENSE-MIT`) OR Apache-2.0 (`LICENSE-APACHE`).
+Dual-licensed under `MIT OR Apache-2.0`.

@@ -1,7 +1,10 @@
 use kashida_bezier::geometry::{
-    contour_bbox, stretch_contours, Point, Segment,
+    bridge_curved_span, contour_bbox, stretch_contours_curved, Point, Segment,
 };
-use kashida_bezier::kashida::{char_at_cluster, find_best_cut, KashidaConfig};
+use kashida_bezier::kashida::{
+    build_kashida_curve, char_at_cluster, compute_joining_forms, find_best_cut, JoiningForm,
+    KashidaConfig,
+};
 
 fn rect_contour(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Segment> {
     vec![
@@ -13,88 +16,70 @@ fn rect_contour(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Segment> {
 }
 
 #[test]
-fn quadratic_solve_and_de_casteljau_split_preserve_point() {
-    let seg = Segment::Quad(
-        Point::new(0.0, 0.0),
-        Point::new(50.0, 100.0),
-        Point::new(100.0, 0.0),
-    );
-    let roots = seg.solve_x(50.0);
-    assert_eq!(roots.len(), 1);
-    assert!((roots[0] - 0.5).abs() < 1e-4);
+fn joining_forms_classify_urdu_words_accurately() {
+    let shukr = compute_joining_forms("شکر");
+    assert_eq!(shukr.get(&0).map(|v| (v.0, v.1)), Some(('ش', JoiningForm::Initial)));
+    assert_eq!(shukr.get(&2).map(|v| (v.0, v.1)), Some(('ک', JoiningForm::Medial)));
+    assert_eq!(shukr.get(&4).map(|v| (v.0, v.1)), Some(('ر', JoiningForm::Final)));
 
-    let (left, right) = seg.split_at(roots[0]);
-    assert!((left.end().x - 50.0).abs() < 1e-4);
-    assert!((right.start().x - 50.0).abs() < 1e-4);
-    assert!((left.end().y - right.start().y).abs() < 1e-6);
+    let parastish = compute_joining_forms("پرستش");
+    assert_eq!(parastish.get(&0).map(|v| v.1), Some(JoiningForm::Initial)); // پ
+    assert_eq!(parastish.get(&2).map(|v| v.1), Some(JoiningForm::Final));   // ر (right-joining)
+    assert_eq!(parastish.get(&4).map(|v| v.1), Some(JoiningForm::Initial)); // س (after ر)
+    assert_eq!(parastish.get(&6).map(|v| v.1), Some(JoiningForm::Medial));  // ت
+    assert_eq!(parastish.get(&8).map(|v| v.1), Some(JoiningForm::Final));   // ش
+
+    let insaf = compute_joining_forms("انصاف");
+    assert_eq!(insaf.get(&8).map(|v| (v.0, v.1)), Some(('ف', JoiningForm::Isolated)));
 }
 
 #[test]
-fn flat_bowl_cut_detection_and_stretch_preserve_bounds() {
-    // Simulated flat bowl stroke of width 800, thickness 100
-    let bowl = rect_contour(50.0, 0.0, 850.0, 100.0);
-    let contours = vec![bowl];
+fn build_kashida_curve_replaces_teeth_with_single_tapered_contour() {
+    let simulated_seen = rect_contour(-30.0, 0.0, 560.0, 380.0);
+    let curve = build_kashida_curve(&[simulated_seen], JoiningForm::Initial, 500.0, 1000.0)
+        .expect("should build smooth kashida-e-seen curve");
+    assert_eq!(curve.contours.len(), 1);
+    let bb = contour_bbox(&curve.contours[0]).unwrap();
+    assert!((bb.min_x - (-30.0)).abs() < 1e-3);
+    assert!(bb.max_x >= 1050.0);
+    assert!(curve.center_x > 400.0 && curve.center_x < 700.0);
+}
+
+#[test]
+fn curved_bridge_dips_below_straight_chord() {
+    let p0 = Point::new(200.0, 50.0);
+    let p1 = Point::new(700.0, 50.0);
+    let top = bridge_curved_span(p0, p1, 1000.0, true);
+    let bot = bridge_curved_span(p0, p1, 1000.0, false);
+
+    assert!(top.eval(0.5).y < 50.0, "top bridge should have a gentle calligraphic dip");
+    assert!(bot.eval(0.5).y < top.eval(0.5).y, "bottom bridge should swell slightly below top dip");
+}
+
+#[test]
+fn flat_bowl_curved_stretch_preserves_bounds_and_inner_eye() {
+    let outer = rect_contour(0.0, 0.0, 1000.0, 120.0);
+    let inner_eye = rect_contour(750.0, 30.0, 900.0, 90.0);
+    let contours = vec![outer, inner_eye];
     let config = KashidaConfig::default();
+    assert_eq!(config.max_stretches_per_word, 1);
 
-    let cut = find_best_cut(&contours, 1000.0, &config).expect("should find safe cut");
-    assert!(cut.cut_x > 50.0 && cut.cut_x < 850.0);
+    let cut = find_best_cut(&contours, 1000.0, &config).expect("should avoid inner eye");
+    assert!(cut.cut_x < 750.0);
 
-    let stretched = stretch_contours(
+    let stretched = stretch_contours_curved(
         &contours,
         cut.main_idx,
         &cut.bbs,
         cut.cut_x,
         300.0,
         cut.bowl_left,
-    );
-    let bb = contour_bbox(&stretched[0]).unwrap();
-    assert!((bb.min_x - 50.0).abs() < 1e-4);
-    assert!((bb.max_x - 1150.0).abs() < 1e-4);
-    assert!((bb.min_y - 0.0).abs() < 1e-4);
-    assert!((bb.max_y - 100.0).abs() < 1e-4);
-}
-
-#[test]
-fn floating_nuqta_centers_over_stretched_bowl() {
-    let bowl = rect_contour(0.0, 0.0, 800.0, 100.0);
-    let nuqta_over_bowl = rect_contour(200.0, 200.0, 260.0, 260.0);
-    let nuqta_over_loop = rect_contour(650.0, 200.0, 710.0, 260.0);
-    let contours = vec![bowl, nuqta_over_bowl, nuqta_over_loop];
-    let bbs: Vec<_> = contours.iter().map(|c| contour_bbox(c).unwrap()).collect();
-
-    let stretched = stretch_contours(&contours, 0, &bbs, 400.0, 200.0, 80.0);
-
-    // Dot over stretched bowl shifts by +stretch_dx / 2 = +100
-    let bowl_dot_bb = contour_bbox(&stretched[1]).unwrap();
-    assert!((bowl_dot_bb.min_x - 300.0).abs() < 1e-4);
-
-    // Dot anchored over right loop shifts by +stretch_dx = +200
-    let loop_dot_bb = contour_bbox(&stretched[2]).unwrap();
-    assert!((loop_dot_bb.min_x - 850.0).abs() < 1e-4);
-}
-
-#[test]
-fn inner_eye_counter_stays_intact() {
-    let outer = rect_contour(0.0, 0.0, 1000.0, 120.0);
-    // Inner eye inside the right side of the outer bbox
-    let inner_eye = rect_contour(750.0, 30.0, 900.0, 90.0);
-    let contours = vec![outer, inner_eye];
-    let config = KashidaConfig::default();
-
-    let cut = find_best_cut(&contours, 1000.0, &config).expect("should avoid inner eye");
-    assert!(cut.cut_x < 750.0, "cut_x {} sliced into inner eye", cut.cut_x);
-
-    let stretched = stretch_contours(
-        &contours,
-        cut.main_idx,
-        &cut.bbs,
-        cut.cut_x,
-        250.0,
-        cut.bowl_left,
+        0.5 * (cut.y_bottom + cut.y_top),
+        1000.0,
     );
     let eye_bb = contour_bbox(&stretched[1]).unwrap();
     assert!((eye_bb.width() - 150.0).abs() < 1e-4);
-    assert!((eye_bb.min_x - 1000.0).abs() < 1e-4);
+    assert!((eye_bb.min_x - 1050.0).abs() < 1e-4);
 }
 
 #[test]

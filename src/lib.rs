@@ -1,4 +1,4 @@
-//! # kashida-bezier
+//! # kashida-bezier (v0.4.0)
 //!
 //! Pure-geometry vector Bezier Kashida elongation engine for Urdu, Arabic, and
 //! Persian TTF/OTF fonts. Works directly on shaped glyph outlines at runtime —
@@ -10,8 +10,9 @@ pub mod shaper;
 pub mod svg_path;
 
 pub use kashida::{
-    apply_vector_kashida_with_config, find_best_cut, CutCandidate, KashidaConfig,
-    DEFAULT_ELIGIBLE_CHARS,
+    apply_vector_kashida_with_config, build_kashida_curve, compute_joining_forms, find_best_cut,
+    CutCandidate, JoiningForm, KashidaConfig, KashidaCurve, DEFAULT_ELIGIBLE_CHARS,
+    FINAL_BOWL_CHARS, MEDIAL_SWEEP_CHARS, SEEN_CHARS,
 };
 pub use shaper::shape_rtl;
 
@@ -29,13 +30,14 @@ pub struct GlyphPath {
     pub descender: i16,
 }
 
-/// Apply authentic horizontal vector Kashida elongations directly to a slice
-/// of shaped [`GlyphPath`]s using [`KashidaConfig::default()`].
+/// Apply contextual calligraphic vector Kashida elongations (`v0.4.0`) directly
+/// to a slice of shaped [`GlyphPath`]s using [`KashidaConfig::default()`].
 ///
-/// - Preserves right-hand loops, inner counters (eyes of `ف`, `ص`, `ق`), and joins.
-/// - Splits crossing Bezier segments analytically via de Casteljau subdivision.
+/// - Replaces initial/medial `س`/`ش` teeth with one smooth tapered `kashida-e-seen` curve.
+/// - Stretches sweeping final/isolated bowls (`ف`, `ق`, `ب`, `پ`, `ت`, `ٹ`, `ث`, `ک`, `گ`, `ی`, `ے`)
+///   with shallow curved, tapered cubic Bezier spans instead of flat horizontal rods.
 /// - Keeps floating nuqta contours and separate zero-advance mark glyphs centered.
-/// - Updates `x_advance` and mark `x_offset` for seamless, gap-free word joins.
+/// - Caps stretches per word (`max_stretches_per_word = 1` by default) via priority scoring.
 /// - Returns the number of base glyphs stretched.
 pub fn apply_vector_kashida(
     face: &rustybuzz::Face,

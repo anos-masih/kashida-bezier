@@ -1,5 +1,5 @@
 //! Pure-geometry 2D Bezier primitives, root finding, de Casteljau subdivision,
-//! and exact vertical-cut horizontal stretching.
+//! curved tapered span bridges, and exact vertical-cut horizontal stretching.
 
 use ttf_parser::OutlineBuilder;
 
@@ -140,7 +140,6 @@ impl Segment {
     }
 
     /// Solve `seg.eval(t).x == target_x` for all interior roots `t` in `(eps, 1 - eps)`.
-    /// Results are sorted ascending and deduplicated.
     pub fn solve_x(&self, target_x: f64) -> Vec<f64> {
         let (min_x, max_x) = self.x_bounds();
         if target_x < min_x - 1e-6 || target_x > max_x + 1e-6 {
@@ -161,7 +160,6 @@ impl Segment {
                 }
             }
             Segment::Quad(p0, p1, p2) => {
-                // Analytical quadratic: a*t^2 + b*t + c = 0
                 let a = p0.x - 2.0 * p1.x + p2.x;
                 let b = 2.0 * (p1.x - p0.x);
                 let c = p0.x - target_x;
@@ -178,7 +176,8 @@ impl Segment {
                     if disc >= 0.0 {
                         let sqrt_d = disc.sqrt();
                         for t in [(-b - sqrt_d) / (2.0 * a), (-b + sqrt_d) / (2.0 * a)] {
-                            if t > EPS && t < 1.0 - EPS
+                            if t > EPS
+                                && t < 1.0 - EPS
                                 && roots.iter().all(|&r: &f64| (r - t).abs() > 1e-4)
                             {
                                 roots.push(t);
@@ -190,8 +189,6 @@ impl Segment {
                 roots
             }
             Segment::Cubic(..) => {
-                // Fast deterministic bracket + bisection on 32 sub-intervals
-                // (max 3 roots for any cubic Bezier).
                 const STEPS: usize = 32;
                 let mut roots = Vec::with_capacity(3);
                 let mut f0 = self.eval(0.0).x - target_x;
@@ -204,18 +201,16 @@ impl Segment {
                             f0 = f1;
                             continue;
                         }
-                        let (mut a, mut b, mut fa, mut fb) = (t0, t1, f0, f1);
+                        let (mut a, mut b, mut fa) = (t0, t1, f0);
                         for _ in 0..28 {
                             let m = 0.5 * (a + b);
                             let fm = self.eval(m).x - target_x;
                             if (fa <= 0.0 && fm >= 0.0) || (fm <= 0.0 && fa >= 0.0) {
                                 b = m;
-                                fb = fm;
                             } else {
                                 a = m;
                                 fa = fm;
                             }
-                            let _ = fb;
                         }
                         let r = 0.5 * (a + b);
                         if r > EPS
@@ -443,23 +438,39 @@ impl OutlineBuilder for OutlineCollector {
     }
 }
 
-/// Stretch a set of glyph contours horizontally across vertical cut `cut_x` by `+stretch_dx`.
+/// Build a shallow, calligraphic cubic Bezier dip/arc replacing a flat straight
+/// horizontal bridge across a stretched bowl.
 ///
-/// - Main contour & inner counters (e.g. eye of `ف`, `ص`, `ق`):
-///   - Left side (`x < cut_x`) stays fixed.
-///   - Right side (`x >= cut_x`) shifts right by `+stretch_dx` (preserving right join & loop).
-///   - Crossing segments are split exactly via de Casteljau and bridged with horizontal `Line`s.
-/// - Floating nuqta / dot subpaths outside the main contour bbox:
-///   - Centered over the stretched bowl (`bowl_left <= cx < cut_x`) shift by `+stretch_dx * 0.5`.
-///   - Anchored over the right loop (`cx >= cut_x`) shift by `+stretch_dx`.
-///   - Left of `bowl_left` stay fixed.
-pub fn stretch_contours(
+/// The bottom edge dips slightly more than the top edge to introduce a subtle,
+/// authentic Nastaliq qalam thickness swell in the belly of the bowl.
+#[inline]
+pub fn bridge_curved_span(
+    p_start: Point,
+    p_end: Point,
+    units_per_em: f64,
+    is_top_edge: bool,
+) -> Segment {
+    let dx = p_end.x - p_start.x;
+    let dy = p_end.y - p_start.y;
+    let dip = (dx.abs() * 0.055).min(units_per_em * 0.042);
+    let edge_dip = dip * if is_top_edge { 0.85 } else { 1.15 };
+    let c1 = Point::new(p_start.x + dx * 0.33, p_start.y + dy * 0.33 - edge_dip);
+    let c2 = Point::new(p_start.x + dx * 0.67, p_start.y + dy * 0.67 - edge_dip);
+    Segment::Cubic(p_start, c1, c2, p_end)
+}
+
+/// Stretch glyph contours horizontally across vertical cut `cut_x` by `+stretch_dx`,
+/// inserting shallow curved, tapered cubic Bezier bridges (`bridge_curved_span`)
+/// instead of rigid straight horizontal lines.
+pub fn stretch_contours_curved(
     contours: &[Contour],
     main_idx: usize,
     bbs: &[BBox],
     cut_x: f64,
     stretch_dx: f64,
     bowl_left: f64,
+    y_mid: f64,
+    units_per_em: f64,
 ) -> Vec<Contour> {
     let main_bb = bbs[main_idx];
     let mut out = Vec::with_capacity(contours.len());
@@ -481,19 +492,16 @@ pub fn stretch_contours(
             continue;
         }
 
-        // Wholly left of cut_x
         if bb.max_x <= cut_x + 1e-4 {
             out.push(contour.clone());
             continue;
         }
 
-        // Wholly right of cut_x
         if bb.min_x >= cut_x - 1e-4 {
             out.push(contour.iter().map(|s| s.shift_x(stretch_dx)).collect());
             continue;
         }
 
-        // Crossing contour: exact de Casteljau subdivision at x = cut_x
         let mut pieces: Vec<(bool, Segment)> = Vec::with_capacity(contour.len() + 4);
         for seg in contour {
             let roots = seg.solve_x(cut_x);
@@ -516,11 +524,41 @@ pub fn stretch_contours(
             rebuilt.push(seg);
             let (next_r, next_seg) = pieces[(j + 1) % n];
             if is_r != next_r {
-                rebuilt.push(Segment::Line(seg.end(), next_seg.start()));
+                let avg_y = 0.5 * (seg.end().y + next_seg.start().y);
+                let is_top = avg_y >= y_mid;
+                rebuilt.push(bridge_curved_span(
+                    seg.end(),
+                    next_seg.start(),
+                    units_per_em,
+                    is_top,
+                ));
             }
         }
         out.push(rebuilt);
     }
 
     out
+}
+
+/// Backwards-compatible alias for callers expecting the original `stretch_contours` helper.
+pub fn stretch_contours(
+    contours: &[Contour],
+    main_idx: usize,
+    bbs: &[BBox],
+    cut_x: f64,
+    stretch_dx: f64,
+    bowl_left: f64,
+) -> Vec<Contour> {
+    let main_bb = bbs[main_idx];
+    let y_mid = 0.5 * (main_bb.min_y + main_bb.max_y);
+    stretch_contours_curved(
+        contours,
+        main_idx,
+        bbs,
+        cut_x,
+        stretch_dx,
+        bowl_left,
+        y_mid,
+        1000.0,
+    )
 }

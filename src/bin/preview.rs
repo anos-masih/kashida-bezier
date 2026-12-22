@@ -1,4 +1,4 @@
-//! CLI preview generator for `kashida-bezier`.
+//! CLI preview generator for `kashida-bezier` v0.4.0.
 //!
 //! Usage:
 //! ```sh
@@ -12,7 +12,16 @@ use std::fmt::Write as _;
 use std::fs;
 use std::time::Instant;
 
-const WORDS: &[&str] = &["کوائف", "سلام", "پاکستان", "انصاف"];
+const WORDS: &[&str] = &[
+    "شکر",
+    "پرستار",
+    "پرستش",
+    "سچائی",
+    "کوائف",
+    "سلام",
+    "پاکستان",
+    "انصاف",
+];
 const STRENGTHS: &[f32] = &[0.0, 0.4, 0.8];
 
 fn render_svg(glyphs: &[GlyphPath]) -> (String, i32) {
@@ -56,7 +65,7 @@ fn main() {
         std::process::exit(1);
     }
     let font_path = &args[1];
-    let out_path = args.get(2).map(String::as_str).unwrap_or("kashida_preview.html");
+    let out_path = args.get(2).map(String::as_str).unwrap_or("kashida_v040_preview.html");
 
     let font_bytes = fs::read(font_path).unwrap_or_else(|e| {
         eprintln!("Failed to read font '{font_path}': {e}");
@@ -92,7 +101,7 @@ fn main() {
     }
 
     let html = format!(
-        r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>kashida-bezier preview</title></head><body style="font-family:system-ui,sans-serif;background:#f8fafc;padding:24px;max-width:1100px;margin:0 auto"><h1 style="margin-top:0">kashida-bezier preview</h1>{body}</body></html>"#
+        r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>kashida-bezier v0.4.0 preview</title></head><body style="font-family:system-ui,sans-serif;background:#f8fafc;padding:24px;max-width:1100px;margin:0 auto"><h1 style="margin-top:0">kashida-bezier v0.4.0 preview</h1>{body}</body></html>"#
     );
     fs::write(out_path, html).unwrap_or_else(|e| {
         eprintln!("Failed to write '{out_path}': {e}");
