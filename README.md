@@ -1,8 +1,12 @@
-# kashida-bezier (v0.5.0)
+# kashida-bezier (v0.5.1)
 
 Pure-geometry, vector Bezier Kashida elongation engine for **any** Urdu, Arabic, or Persian TTF/OTF font — **no proprietary fonts bundled, no font patching**.
 
 Repository: <https://github.com/anos-masih/kashida-bezier>
+
+## What's New in v0.5.1
+
+- **Right-overhang guard (`has_right_overhang`)**: Protects connected Bari Yeh combos (ہے، کے، لیے، پیسے، کرتے) so preceding letters never detach from the tail.
 
 ## What's New in v0.5.0
 
