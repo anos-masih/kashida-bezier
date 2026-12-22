@@ -10,7 +10,7 @@ pub mod shaper;
 pub mod svg_path;
 
 pub use kashida::{
-    apply_vector_kashida_with_config, build_kashida_curve, compute_joining_forms, find_best_cut,
+    apply_vector_kashida_with_config, build_kashida_curve, compute_joining_forms, find_best_cut, has_right_overhang,
     CutCandidate, JoiningForm, KashidaConfig, KashidaCurve, DEFAULT_ELIGIBLE_CHARS,
     FINAL_BOWL_CHARS, MEDIAL_SWEEP_CHARS, SEEN_CHARS,
 };

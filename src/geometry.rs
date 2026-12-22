@@ -452,7 +452,7 @@ pub fn bridge_curved_span(
 ) -> Segment {
     let dx = p_end.x - p_start.x;
     let dy = p_end.y - p_start.y;
-    let dip = (dx.abs() * 0.055).min(units_per_em * 0.042);
+    let dip = (dx.abs() * 0.032).min(units_per_em * 0.026);
     let edge_dip = dip * if is_top_edge { 0.85 } else { 1.15 };
     let c1 = Point::new(p_start.x + dx * 0.33, p_start.y + dy * 0.33 - edge_dip);
     let c2 = Point::new(p_start.x + dx * 0.67, p_start.y + dy * 0.67 - edge_dip);

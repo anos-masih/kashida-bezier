@@ -21,9 +21,10 @@ pub fn shape_rtl(face: &Face, text: &str) -> (Vec<GlyphPath>, Vec<GlyphInfo>) {
     let infos = output.glyph_infos().to_vec();
     let positions = output.glyph_positions();
 
-    let units_per_em = face.units_per_em();
-    let ascender = face.ascender();
-    let descender = face.descender();
+    // Explicit casts prevent E0308 across rustybuzz 0.20 (i32) and ttf-parser 0.25 (u16/i16).
+    let units_per_em: u16 = face.units_per_em() as u16;
+    let ascender: i16 = face.ascender() as i16;
+    let descender: i16 = face.descender() as i16;
 
     let mut glyphs = Vec::with_capacity(infos.len());
     for (info, pos) in infos.iter().zip(positions.iter()) {
@@ -42,7 +43,7 @@ pub fn shape_rtl(face: &Face, text: &str) -> (Vec<GlyphPath>, Vec<GlyphInfo>) {
             x_advance: pos.x_advance,
             y_advance: pos.y_advance,
             cluster: info.cluster,
-            units_per_em: units_per_em as u16,
+            units_per_em,
             ascender,
             descender,
         });
