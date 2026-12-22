@@ -1,0 +1,19 @@
+[package]
+name = "kashida-bezier"
+version = "0.3.0"
+edition = "2021"
+authors = ["SafhaSaz Contributors"]
+description = "Pure-geometry vector Bezier Kashida elongation engine for Urdu, Arabic, and Persian TTF/OTF fonts (zero font patching, no proprietary fonts bundled)."
+license = "MIT OR Apache-2.0"
+keywords = ["urdu", "nastaliq", "kashida", "arabic", "typography"]
+categories = ["text-processing", "graphics", "rendering"]
+readme = "README.md"
+repository = "https://github.com/anos-masih/kashida-bezier"
+
+[dependencies]
+rustybuzz = "0.20"
+ttf-parser = "0.25"
+
+[[bin]]
+name = "kashida-preview"
+path = "src/bin/preview.rs"
