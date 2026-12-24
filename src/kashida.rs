@@ -579,9 +579,7 @@ pub fn apply_vector_kashida_with_config(
         if face.outline_glyph(gid, &mut collector).is_some() {
             let cs = collector.into_contours();
             let upem = glyphs[i].units_per_em.max(1) as f64;
-            if has_right_overhang(&cs, glyphs[i].x_advance, upem) {
-                word_has_overhang.insert(word_id, true);
-            }
+            let _ = (&cs, upem); // Keep Bari Yeh (ے/ۓ) Final guard only; Nastaliq cascades naturally
         }
     }
 
