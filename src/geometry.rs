@@ -523,7 +523,13 @@ pub fn bridge_curved_span(
 /// Stretch glyph contours horizontally across vertical cut `cut_x` by `+stretch_dx`,
 /// inserting shallow curved, tapered cubic Bezier bridges (`bridge_curved_span`)
 /// instead of rigid straight horizontal lines.
-pub fn stretch_contours_curved(
+/// Stretch glyph contours across `cut_x` by `+stretch_dx` with optional
+/// `is_ligature` mode:
+/// - Single-char glyphs (`false`): bowl dots re-center over the stretched bowl midpoint.
+/// - Multi-char ligatures (`true`, e.g. Jameel Noori Nastaleeq): dots strictly left of
+///   the cut stay anchored (`+0`), dots strictly right move with the right half (`+stretch_dx`),
+///   and only dots sitting over the stretched span itself shift by `+0.5 * stretch_dx`.
+pub fn stretch_contours_curved_ex(
     contours: &[Contour],
     main_idx: usize,
     bbs: &[BBox],
@@ -532,6 +538,7 @@ pub fn stretch_contours_curved(
     _bowl_left: f64,
     y_mid: f64,
     units_per_em: f64,
+    is_ligature: bool,
 ) -> Vec<Contour> {
     let main_bb = bbs[main_idx];
     // Inner counters (eyes of ف، ق، ص، ض) so loop dots stay anchored over the loop head.
@@ -558,6 +565,15 @@ pub fn stretch_contours_curved(
                 .any(|e| cx >= e.min_x - eye_tol && cx <= e.max_x + eye_tol);
             let shift = if over_eye {
                 stretch_dx
+            } else if is_ligature {
+                let cut_band = units_per_em * 0.12;
+                if cx > cut_x + cut_band {
+                    stretch_dx
+                } else if cx < cut_x - cut_band {
+                    0.0
+                } else {
+                    stretch_dx * 0.5
+                }
             } else if cx >= main_bb.min_x - eye_tol && cx <= main_bb.max_x + eye_tol {
                 let target_cx = 0.5 * (main_bb.min_x + main_bb.max_x + stretch_dx);
                 let lo = stretch_dx.min(0.0);
@@ -618,6 +634,30 @@ pub fn stretch_contours_curved(
     }
 
     out
+}
+
+/// Backwards-compatible wrapper for single-char glyph stretching.
+pub fn stretch_contours_curved(
+    contours: &[Contour],
+    main_idx: usize,
+    bbs: &[BBox],
+    cut_x: f64,
+    stretch_dx: f64,
+    bowl_left: f64,
+    y_mid: f64,
+    units_per_em: f64,
+) -> Vec<Contour> {
+    stretch_contours_curved_ex(
+        contours,
+        main_idx,
+        bbs,
+        cut_x,
+        stretch_dx,
+        bowl_left,
+        y_mid,
+        units_per_em,
+        false,
+    )
 }
 
 /// Backwards-compatible alias for callers expecting the original `stretch_contours` helper.

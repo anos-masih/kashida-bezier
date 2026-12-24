@@ -3,7 +3,7 @@
 //! splitting, and per-word priority capping (`v0.9.1`).
 
 use crate::geometry::{
-    contour_bbox, stretch_contours_curved, BBox, Contour, OutlineCollector, Point, Segment,
+    contour_bbox, stretch_contours_curved_ex, BBox, Contour, OutlineCollector, Point, Segment,
 };
 use crate::svg_path::contours_to_svg_d;
 use crate::GlyphPath;
@@ -458,6 +458,75 @@ pub fn build_kashida_curve(
 
 /// Find the safest, flattest vertical cut coordinate `cut_x` across a glyph's
 /// main stroke contour while avoiding inner counters and multi-tooth crossings.
+
+/// Check that a cut candidate sits inside a locally flat horizontal stroke segment
+/// (`cx - eps` and `cx + eps` both cross exactly 2 edges with matching thickness).
+/// Prevents slicing across tight diagonal stems or joints inside whole-word ligatures
+/// (such as Jameel Noori Nastaleeq Regular).
+fn is_stable_cut_run(
+    main: &[Segment],
+    cut_x: f64,
+    thickness: f64,
+    units_per_em: f64,
+) -> bool {
+    let eps = (units_per_em * 0.022).max(12.0);
+    for probe_x in [cut_x - eps, cut_x + eps] {
+        let mut ys = Vec::with_capacity(4);
+        for seg in main {
+            for t in seg.solve_x(probe_x) {
+                ys.push(seg.eval(t).y);
+            }
+        }
+        if ys.len() != 2 {
+            return false;
+        }
+        ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p_thick = ys[1] - ys[0];
+        if p_thick < thickness * 0.62 || p_thick > thickness * 1.45 {
+            return false;
+        }
+    }
+    true
+}
+
+/// Compute per-glyph covered base-character span from sorted unique HarfBuzz cluster
+/// offsets. Detects whole-word ligatures in fonts like Jameel Noori Nastaleeq Regular
+/// where a single glyph covers multiple logical characters.
+fn compute_cluster_spans(
+    infos: &[rustybuzz::GlyphInfo],
+    text: &str,
+) -> HashMap<u32, (usize, String)> {
+    let mut clusters: Vec<u32> = infos.iter().map(|i| i.cluster).collect();
+    clusters.sort_unstable();
+    clusters.dedup();
+    let mut out = HashMap::with_capacity(clusters.len());
+    let len = text.len();
+    for (idx, &start_u32) in clusters.iter().enumerate() {
+        let start = (start_u32 as usize).min(len);
+        let end = clusters
+            .get(idx + 1)
+            .map(|&n| (n as usize).min(len))
+            .unwrap_or(len);
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
+            out.insert(start_u32, (1, String::new()));
+            continue;
+        }
+        let slice = &text[start..end];
+        let mut base_chars = String::new();
+        for ch in slice.chars() {
+            if is_word_break(ch) {
+                break;
+            }
+            if !is_transparent_mark(ch) {
+                base_chars.push(ch);
+            }
+        }
+        let count = base_chars.chars().count().max(1);
+        out.insert(start_u32, (count, base_chars));
+    }
+    out
+}
+
 pub fn find_best_cut(
     contours: &[Contour],
     units_per_em: f64,
@@ -563,7 +632,7 @@ pub fn char_at_cluster(text: &str, cluster: u32) -> Option<char> {
 
 enum StretchAction {
     SeenCurve { form: JoiningForm },
-    CurvedCut { cut: CutCandidate, form: JoiningForm },
+    CurvedCut { cut: CutCandidate, form: JoiningForm, is_ligature: bool },
 }
 
 struct CandidateEntry {
@@ -583,6 +652,8 @@ enum MarkShift {
         stretch_dx: i32,
         main_min_x: f64,
         main_max_x: f64,
+        cut_x: f64,
+        is_ligature: bool,
         eye_bbs: Vec<BBox>,
     },
 }
@@ -652,6 +723,7 @@ pub fn apply_vector_kashida_with_config(
     }
 
     let next_chars = next_base_char_map(text);
+    let cluster_spans = compute_cluster_spans(infos, text);
     // Protect sacred words (`الله` / `اللہ`) and compute per-word end positions for
     // Microsoft/Blink nearest-to-word-end tie-breaking.
     let mut sacred_words: HashMap<usize, bool> = HashMap::new();
@@ -715,7 +787,51 @@ pub fn apply_vector_kashida_with_config(
         let Some(&(ch, form, word_id)) = forms.get(&infos[i].cluster) else {
             continue;
         };
-        if is_transparent_mark(ch) || !config.eligible_chars.contains(&ch) {
+        let (span_base_count, span_text) = cluster_spans
+            .get(&infos[i].cluster)
+            .map(|(c, t)| (*c, t.as_str()))
+            .unwrap_or((1, ""));
+        let is_ligature = span_base_count > 1;
+
+        if is_transparent_mark(ch) {
+            continue;
+        }
+        // For single-char glyphs, require eligible_chars.
+        // For multi-char ligatures (Jameel Noori Nastaleeq Regular), NEVER use SeenCurve
+        // (it would erase the other letters in the ligature!). Only allow safe CurvedCut.
+        if !is_ligature && !config.eligible_chars.contains(&ch) {
+            continue;
+        }
+        if is_ligature {
+            if is_sacred_word(span_text) || span_text.contains('ے') || span_text.contains('ۓ') {
+                continue;
+            }
+            let gid = GlyphId(infos[i].glyph_id as u16);
+            let upem = glyphs[i].units_per_em.max(1) as f64;
+            let mut collector = OutlineCollector::new();
+            if face.outline_glyph(gid, &mut collector).is_none() {
+                continue;
+            }
+            let contours = collector.into_contours();
+            let mut lig_cfg = config.clone();
+            lig_cfg.max_slope = lig_cfg.max_slope.min(0.32);
+            lig_cfg.min_width_ratio = lig_cfg.min_width_ratio.max(0.45);
+            lig_cfg.scan_start = 0.22;
+            lig_cfg.scan_end = 0.78;
+            if let Some(cut) = find_best_cut(&contours, upem, &lig_cfg) {
+                let thickness = cut.y_top - cut.y_bottom;
+                if is_stable_cut_run(&contours[cut.main_idx], cut.cut_x, thickness, upem) {
+                    by_word.entry(word_id).or_default().push(CandidateEntry {
+                        priority: 88.0 - cut.score * 10.0,
+                        glyph_idx: i,
+                        action: StretchAction::CurvedCut {
+                            cut,
+                            form: JoiningForm::Final,
+                            is_ligature: true,
+                        },
+                    });
+                }
+            }
             continue;
         }
         // Protect connected `ے`/`ۓ` combos from breaking apart: never stretch a preceding
@@ -762,7 +878,7 @@ pub fn apply_vector_kashida_with_config(
                 by_word.entry(word_id).or_default().push(CandidateEntry {
                     priority: base_prio - cut.score * 10.0,
                     glyph_idx: i,
-                    action: StretchAction::CurvedCut { cut, form },
+                    action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                 });
             }
             continue;
@@ -789,7 +905,7 @@ pub fn apply_vector_kashida_with_config(
                 by_word.entry(word_id).or_default().push(CandidateEntry {
                     priority: base_prio - cut.score * 10.0,
                     glyph_idx: i,
-                    action: StretchAction::CurvedCut { cut, form },
+                    action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                 });
             }
             continue;
@@ -815,7 +931,7 @@ pub fn apply_vector_kashida_with_config(
                     by_word.entry(word_id).or_default().push(CandidateEntry {
                         priority: base_prio - cut.score * 10.0,
                         glyph_idx: i,
-                        action: StretchAction::CurvedCut { cut, form },
+                        action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                     });
                 }
             }
@@ -852,7 +968,7 @@ pub fn apply_vector_kashida_with_config(
                     by_word.entry(word_id).or_default().push(CandidateEntry {
                         priority: 56.0 - cut.score * 10.0,
                         glyph_idx: i,
-                        action: StretchAction::CurvedCut { cut, form },
+                        action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                     });
                 }
             }
@@ -906,13 +1022,16 @@ pub fn apply_vector_kashida_with_config(
                     );
                     stretched_count += 1;
                 }
-                StretchAction::CurvedCut { cut, form } => {
+                StretchAction::CurvedCut { cut, form, is_ligature } => {
                     let width_ratio = (cut.main_width / upem).min(1.0);
-                    let base_stretch = if matches!(form, JoiningForm::Medial | JoiningForm::Initial) {
-                        // Balanced InPage K-Always medial & initial connector length (`v0.9.2`).
+                    let base_stretch = if is_ligature {
+                        // Conservative, proportional stretch for whole-word ligatures (JNN Regular).
+                        upem * (0.48 + 0.16 * width_ratio)
+                    } else if matches!(form, JoiningForm::Medial | JoiningForm::Initial) {
+                        // Balanced InPage K-Always medial & initial connector length.
                         upem * (0.62 + 0.18 * width_ratio)
                     } else {
-                        // Sleek, authoritative final/isolated bowl sweep (`v0.9.2`).
+                        // Sleek, authoritative final/isolated bowl sweep.
                         upem * (0.60 + 0.28 * width_ratio)
                     };
                     let stretch_dx = (strength * base_stretch).round() as i32;
@@ -920,7 +1039,7 @@ pub fn apply_vector_kashida_with_config(
                         continue;
                     }
                     let y_mid = 0.5 * (cut.y_bottom + cut.y_top);
-                    let stretched = stretch_contours_curved(
+                    let stretched = stretch_contours_curved_ex(
                         &contours,
                         cut.main_idx,
                         &cut.bbs,
@@ -929,6 +1048,7 @@ pub fn apply_vector_kashida_with_config(
                         cut.bowl_left,
                         y_mid,
                         upem,
+                        is_ligature,
                     );
                     glyphs[i].path_d = contours_to_svg_d(&stretched);
                     glyphs[i].x_advance = glyphs[i].x_advance.saturating_add(stretch_dx);
@@ -947,6 +1067,8 @@ pub fn apply_vector_kashida_with_config(
                             stretch_dx,
                             main_min_x: main_bb.min_x,
                             main_max_x: main_bb.max_x,
+                            cut_x: cut.cut_x,
+                            is_ligature,
                             eye_bbs,
                         },
                     );
@@ -1018,6 +1140,8 @@ pub fn apply_vector_kashida_with_config(
                     stretch_dx,
                     main_min_x,
                     main_max_x,
+                    cut_x,
+                    is_ligature,
                     ref eye_bbs,
                 } => {
                     let upem = glyphs[base_idx].units_per_em.max(1) as f64;
@@ -1036,6 +1160,16 @@ pub fn apply_vector_kashida_with_config(
                     if over_eye {
                         glyphs[m_idx].x_offset =
                             glyphs[m_idx].x_offset.saturating_add(stretch_dx);
+                    } else if is_ligature {
+                        let cut_band = upem * 0.12;
+                        let dx = if local_x > cut_x + cut_band {
+                            stretch_dx
+                        } else if local_x < cut_x - cut_band {
+                            0
+                        } else {
+                            (stretch_dx as f64 * 0.5).round() as i32
+                        };
+                        glyphs[m_idx].x_offset = glyphs[m_idx].x_offset.saturating_add(dx);
                     } else if local_x >= main_min_x - eye_tol && local_x <= main_max_x + eye_tol {
                         let target_cx = 0.5 * (main_min_x + main_max_x + stretch_dx as f64);
                         let dx = (target_cx - local_x).clamp(0.0, stretch_dx as f64);

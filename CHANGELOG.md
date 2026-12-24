@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.4] - 2026-12-25
+### Fixed (Multi-Font / Ligature Safety — Jameel Noori Nastaleeq Regular)
+- **Whole-word ligature detection (`compute_cluster_spans`)**: detects when a single OpenType glyph covers multiple logical Urdu characters (standard in `Jameel Noori Nastaleeq Regular`).
+- **Prevents `SeenCurve` word deletion on ligatures**: multi-character ligatures containing `س`/`ش` (e.g. `سلام`, `سفر`, `پاکستان`) are **no longer replaced** by a single `س` curve; they route strictly to verified `CurvedCut`.
+- **Flat-run cut stability (`is_stable_cut_run`)**: probes `cut_x ± eps` to verify both sides stay single-stroke with matching thickness (`0.62–1.45×`), preventing cuts across diagonal stems/joints in dense Nastaliq ligatures.
+- **Cut-relative nuqta anchoring (`stretch_contours_curved_ex`)**: inside multi-char ligatures, dots strictly left of `cut_x` stay anchored (`+0`), dots strictly right follow (`+stretch_dx`), and only dots over the cut zone center (`+0.5 * stretch_dx`).
+
 ## [0.9.3] - 2026-12-24
 ### Fixed
 - **True curved Nastaliq qalam bowl arc** in `bridge_curved_span_tangent()` (`src/geometry.rs`): increased calligraphic sag from `0.012` upem (sub-pixel flat line at 24px) to `0.048/0.052` upem with asymmetric thin-to-thick swell (`bottom` bows `1.48×` toward left exit vs. `0.82×` on right entry; `top` stays gentle at `0.58× / 0.42×`).
