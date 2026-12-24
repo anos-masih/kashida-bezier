@@ -60,8 +60,8 @@ fn tangent_blended_bridge_stays_smooth_and_level() {
 
     let top_dip = 50.0 - top.eval(0.5).y;
     let bot_dip = 50.0 - bot.eval(0.5).y;
-    assert!(top_dip > 0.0 && top_dip < 24.0, "unexpected top dip: {top_dip}");
-    assert!(bot_dip > top_dip && bot_dip < 30.0, "unexpected bot dip: {bot_dip}");
+    assert!(top_dip > 8.0 && top_dip < 40.0, "unexpected top dip: {top_dip}");
+    assert!(bot_dip > top_dip * 1.5 && bot_dip < 60.0, "unexpected bot dip: {bot_dip}");
 }
 
 #[test]

@@ -461,29 +461,45 @@ pub fn bridge_curved_span_tangent(
         return Segment::Line(p_start, p_end);
     }
 
-    // Clamped G1 tangent-blended Nastaliq Kasheeda arc (`v0.9.2`).
-    // Preserves gentle entry/exit continuity on sloped bowls without S-wave wobble.
+    // True curved Nastaliq qalam bowl arc (`v0.9.3`):
+    // - Visible shallow calligraphic sag (~0.048 upem max vs. invisible 0.012 in v0.9.1/0.9.2).
+    // - Asymmetric thin-to-thick swell: the bottom edge bows deeper and leans slightly
+    //   toward the left (exit) side, creating the authentic InPage K-Always flourish.
+    // - Clamped G1 tangent blend eliminates S-wave wobble and entry/exit kinks.
     let _ = dy;
-    let dip = (dx.abs() * 0.014).min(units_per_em * 0.012);
-    let edge_dip = dip * if is_top_edge { 0.75 } else { 1.15 };
-    let h = dx / 3.0;
-    let max_tilt = (dip * 0.45).min(units_per_em * 0.006);
+    let sag = (dx.abs() * 0.048).min(units_per_em * 0.052);
+    let is_ltr_span = dx >= 0.0;
+    // In font Y-up coords, left (exit) end is smaller x; right (entry) end is larger x.
+    let (left_weight, right_weight) = if is_top_edge {
+        // Top edge: gentle symmetric arch (shallow dip so bowl stays open & graceful).
+        (0.58, 0.42)
+    } else {
+        // Bottom edge: thin on right entry, noticeably thicker/deeper toward left exit.
+        (1.48, 0.82)
+    };
+    let (w1, w2) = if is_ltr_span {
+        (left_weight, right_weight)
+    } else {
+        (right_weight, left_weight)
+    };
 
+    let h = dx / 3.0;
+    let max_tilt = (sag * 0.28).min(units_per_em * 0.014);
     let s_slope = if start_deriv.x.abs() > 1e-4 {
-        (start_deriv.y / start_deriv.x).clamp(-0.35, 0.35)
+        (start_deriv.y / start_deriv.x).clamp(-0.30, 0.30)
     } else {
         0.0
     };
     let e_slope = if end_deriv.x.abs() > 1e-4 {
-        (end_deriv.y / end_deriv.x).clamp(-0.35, 0.35)
+        (end_deriv.y / end_deriv.x).clamp(-0.30, 0.30)
     } else {
         0.0
     };
-    let s_tilt = (s_slope * h * 0.22).clamp(-max_tilt, max_tilt);
-    let e_tilt = (e_slope * h * 0.22).clamp(-max_tilt, max_tilt);
+    let s_tilt = (s_slope * h.abs() * 0.18).clamp(-max_tilt, max_tilt);
+    let e_tilt = (e_slope * h.abs() * 0.18).clamp(-max_tilt, max_tilt);
 
-    let c1 = Point::new(p_start.x + h, p_start.y - edge_dip + s_tilt);
-    let c2 = Point::new(p_end.x - h, p_end.y - edge_dip - e_tilt);
+    let c1 = Point::new(p_start.x + h, p_start.y - sag * w1 + s_tilt);
+    let c2 = Point::new(p_end.x - h, p_end.y - sag * w2 - e_tilt);
     Segment::Cubic(p_start, c1, c2, p_end)
 }
 

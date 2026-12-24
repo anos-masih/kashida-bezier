@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.9.3] - 2026-12-24
+### Fixed
+- **True curved Nastaliq qalam bowl arc** in `bridge_curved_span_tangent()` (`src/geometry.rs`): increased calligraphic sag from `0.012` upem (sub-pixel flat line at 24px) to `0.048/0.052` upem with asymmetric thin-to-thick swell (`bottom` bows `1.48×` toward left exit vs. `0.82×` on right entry; `top` stays gentle at `0.58× / 0.42×`).
+- **Thin-to-thick `madd-e-seen` (`س`/`ش`) qalam sweep** in `build_kashida_curve()` (`src/kashida.rs`): raised left exit thickness floor (`0.072..0.128` upem) so high-contrast fonts like `Gulzar` no longer look hairline thin, kept right entry tapered (`0.42–0.62×` left exit), and increased `belly_extra` from `0.08×` to `0.44×` with visible `0.046/0.056` upem arc.
+
 ## [0.9.2] - 2026-12-24
 ### Fixed
 - **Clamped G1 tangent blending** in `bridge_curved_span_tangent()` (`src/geometry.rs`): keeps gentle entry/exit continuity on sloped Nastaliq bowls without bringing back S-wave wobble (`max_tilt = min(dip * 0.45, upem * 0.006)`).

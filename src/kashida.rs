@@ -385,21 +385,23 @@ pub fn build_kashida_curve(
         }
     };
 
-    // Clamp thicknesses to authentic Nastaliq qalam range (prevents double-thick overlap).
-    let left_thick = (ly_top - ly_bot).clamp(units_per_em * 0.052, units_per_em * 0.105);
+    // Authentic Nastaliq qalam taper (`v0.9.3`):
+    // - Strong left exit stroke (never razor-thin hairline on high-contrast fonts like Gulzar).
+    // - Gracefully tapered right entry (~0.42–0.58 of left exit) so the curve swells thin -> thick.
+    let left_thick = (ly_top - ly_bot).clamp(units_per_em * 0.072, units_per_em * 0.128);
     let ly_mid = 0.5 * (ly_bot + ly_top);
     ly_bot = ly_mid - 0.5 * left_thick;
     ly_top = ly_mid + 0.5 * left_thick;
 
     let right_raw = (ry_top - ry_bot).max(0.0);
     let mut right_thick = if right_raw > 0.0 {
-        right_raw
+        right_raw.min(left_thick * 0.62)
     } else {
-        left_thick * 0.65
+        left_thick * 0.48
     }
-    .clamp(units_per_em * 0.036, left_thick * 0.92);
+    .clamp(units_per_em * 0.034, left_thick * 0.62);
     if form == JoiningForm::Initial {
-        right_thick = right_thick.min(left_thick * 0.66);
+        right_thick = right_thick.min(left_thick * 0.50);
     }
     let ry_mid = 0.5 * (ry_bot + ry_top);
     ry_bot = ry_mid - 0.5 * right_thick;
@@ -409,25 +411,28 @@ pub fn build_kashida_curve(
     let rx = main_bb.max_x + stretch_dx.max(0.0);
     let span = (rx - lx).max(units_per_em * 0.25);
 
-    // InPage K-Always calibrated ultra-sleek horizontal madd-e-seen sweep (`v0.9.2`).
-    let dip = (span * 0.028).min(units_per_em * 0.030);
-    let belly_extra = left_thick * 0.08;
+    // Authentic InPage K-Always curved & tapered madd-e-seen (`v0.9.3`):
+    // Visible graceful downward arc + bold qalam belly swelling smoothly thin -> thick
+    // from right entry toward the left exit join (no flat hairline, no S-wave).
+    let dip = (span * 0.046).min(units_per_em * 0.056);
+    let belly_extra = left_thick * 0.44;
 
     let l_bot = Point::new(lx, ly_bot);
     let l_top = Point::new(lx, ly_top);
     let r_bot = Point::new(rx, ry_bot);
     let r_top = Point::new(rx, ry_top);
 
-    let top_c1 = Point::new(lx + span * 0.33, ly_top + (r_top.y - ly_top) * 0.33 - dip);
-    let top_c2 = Point::new(lx + span * 0.67, ly_top + (r_top.y - ly_top) * 0.67 - dip);
+    let top_c1 = Point::new(lx + span * 0.32, ly_top + (r_top.y - ly_top) * 0.32 - dip * 0.72);
+    let top_c2 = Point::new(lx + span * 0.68, ly_top + (r_top.y - ly_top) * 0.68 - dip * 0.48);
 
+    // Bottom edge bows deeper toward the left exit (belly_extra * 1.15 vs 0.42 on entry)
     let bot_c1 = Point::new(
-        lx + span * 0.67,
-        ly_bot + (r_bot.y - ly_bot) * 0.67 - dip - belly_extra,
+        lx + span * 0.68,
+        ly_bot + (r_bot.y - ly_bot) * 0.68 - dip * 0.62 - belly_extra * 0.42,
     );
     let bot_c2 = Point::new(
-        lx + span * 0.33,
-        ly_bot + (r_bot.y - ly_bot) * 0.33 - dip - belly_extra,
+        lx + span * 0.32,
+        ly_bot + (r_bot.y - ly_bot) * 0.32 - dip * 1.05 - belly_extra * 1.15,
     );
 
     let cap_tip = Point::new(rx + right_thick * 0.14, ry_mid + right_thick * 0.14);
