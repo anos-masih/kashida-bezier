@@ -1,6 +1,6 @@
 //! Kashida joining-form analysis, `kashida-e-seen` curve replacement (`س`/`ش`),
 //! curved tapered bowl slicing, nuqta/diacritic safety, Urdu punctuation word
-//! splitting, and per-word priority capping (`v0.5.0`).
+//! splitting, and per-word priority capping (`v0.9.1`).
 
 use crate::geometry::{
     contour_bbox, stretch_contours_curved, BBox, Contour, OutlineCollector, Point, Segment,
@@ -17,15 +17,19 @@ pub const SEEN_CHARS: &[char] = &['س', 'ش'];
 /// Default sweeping-bowl letters eligible for curved vertical-cut stretching in
 /// `Final` or `Isolated` joining form.
 pub const FINAL_BOWL_CHARS: &[char] = &[
-    'ف', 'ق', 'ب', 'پ', 'ت', 'ٹ', 'ث', 'ک', 'ك', 'گ', 'ی', 'ي', 'ے', 'ص', 'ض',
+    'ف', 'ب', 'پ', 'ت', 'ٹ', 'ث', 'ک', 'ك', 'گ', 'ے',
 ];
 
 /// Broad medial letters eligible for lower-priority curved medial sweeps.
-pub const MEDIAL_SWEEP_CHARS: &[char] = &['ص', 'ض', 'ب', 'پ', 'ت', 'ٹ', 'ث', 'ک', 'گ'];
+pub const MEDIAL_SWEEP_CHARS: &[char] = &['ص', 'ض', 'ب', 'پ', 'ت', 'ٹ', 'ث', 'ک', 'گ', 'ع', 'م', 'ل'];
+
+/// Broad initial letters eligible for lower-priority curved initial sweeps (e.g., `خصوصی`, `موافق`).
+pub const INITIAL_SWEEP_CHARS: &[char] = &['ع', 'م', 'ص', 'ض', 'ب', 'پ', 'ت', 'ٹ', 'ث', 'ک', 'گ'];
 
 /// Default eligible characters across all modes.
 pub const DEFAULT_ELIGIBLE_CHARS: &[char] = &[
-    'ب', 'پ', 'ت', 'ٹ', 'ث', 'س', 'ش', 'ص', 'ض', 'ف', 'ق', 'ک', 'گ', 'ی', 'ے', 'ك', 'ي',
+    'ب', 'پ', 'ت', 'ٹ', 'ث', 'ج', 'چ', 'ح', 'خ', 'س', 'ش', 'ص', 'ض', 'ع', 'غ', 'ف', 'ک', 'گ', 'ل',
+    'م', 'ی', 'ے', 'ۓ', 'ك',
 ];
 
 /// Contextual Arabic/Urdu joining form derived from the surrounding cluster text.
@@ -158,7 +162,71 @@ pub fn compute_joining_forms(text: &str) -> HashMap<u32, (char, JoiningForm, usi
     out
 }
 
-/// Tuning parameters for vector Bezier Kashida elongation (`v0.5.0`).
+/// Gutub & Al-Nazer Table 1: returns `true` if a Kashida/tatweel may be placed
+/// **after** `ch` (dual-joining letters only; never after right-joining letters).
+#[inline]
+pub fn accepts_kashida_after(ch: char) -> bool {
+    joining_type(ch) == JoiningType::Dual
+}
+
+/// Gutub & Al-Nazer Table 1: returns `true` if a Kashida/tatweel may be placed
+/// **before** `ch` (any right- or dual-joining letter).
+#[inline]
+pub fn accepts_kashida_before(ch: char) -> bool {
+    matches!(joining_type(ch), JoiningType::Dual | JoiningType::Right)
+}
+
+/// Returns `true` for mandatory Lam-Alef ligatures (`لا`, `لآ`, `لأ`, `لإ`) that
+/// must never be pulled apart across any Arabic/Urdu/Persian TTF/OTF font.
+#[inline]
+pub fn is_lam_alef_pair(ch: char, next_ch: Option<char>) -> bool {
+    ch == 'ل' && matches!(next_ch, Some('ا' | 'آ' | 'أ' | 'إ'))
+}
+
+/// Returns `true` for the Divine Name (`الله` / `اللہ`), which traditional
+/// Arabic/Urdu calligraphy leaves unstretched.
+#[inline]
+pub fn is_sacred_word(word: &str) -> bool {
+    let base: String = word.chars().filter(|&c| !is_transparent_mark(c)).collect();
+    matches!(base.as_str(), "الله" | "اللہ" | "لله" | "للہ")
+}
+
+/// Returns `true` for adjacent pairs that must NOT be stretched across any font:
+/// mandatory Lam-Alef ligatures (`لا`/`لآ`/`لأ`/`لإ`) and tight Nastaliq joins
+/// (`ص`/`ض` + `و` in `خصوصی`, `م` + `و`/`ی` in `موافق`/`صمیم`).
+#[inline]
+pub fn is_forbidden_kashida_pair(ch: char, next_ch: Option<char>) -> bool {
+    is_lam_alef_pair(ch, next_ch)
+        || matches!((ch, next_ch), ('ص' | 'ض', Some('و')) | ('م', Some('و' | 'ی')))
+}
+
+/// Map each UTF-8 byte offset to the next non-transparent base character in the same word.
+fn next_base_char_map(text: &str) -> HashMap<u32, Option<char>> {
+    let pts: Vec<(u32, char)> = text.char_indices().map(|(i, c)| (i as u32, c)).collect();
+    let mut out = HashMap::with_capacity(pts.len());
+    for i in 0..pts.len() {
+        let (bp, ch) = pts[i];
+        if is_word_break(ch) || is_transparent_mark(ch) {
+            out.insert(bp, None);
+            continue;
+        }
+        let mut nxt = None;
+        for &(_, nch) in &pts[(i + 1)..] {
+            if is_transparent_mark(nch) {
+                continue;
+            }
+            if is_word_break(nch) {
+                break;
+            }
+            nxt = Some(nch);
+            break;
+        }
+        out.insert(bp, nxt);
+    }
+    out
+}
+
+/// Tuning parameters for vector Bezier Kashida elongation (`v0.9.1`).
 #[derive(Debug, Clone)]
 pub struct KashidaConfig {
     /// Maximum number of Kashida stretches applied within a single word (default `1`).
@@ -341,28 +409,28 @@ pub fn build_kashida_curve(
     let rx = main_bb.max_x + stretch_dx.max(0.0);
     let span = (rx - lx).max(units_per_em * 0.25);
 
-    // Subtle diagonal sweep following the true Nastaliq entry->exit slope.
-    let dip = (span * 0.088).min(units_per_em * 0.095);
-    let belly_extra = left_thick * 0.12;
+    // InPage K-Always calibrated ultra-sleek horizontal madd-e-seen sweep (`v0.9.2`).
+    let dip = (span * 0.028).min(units_per_em * 0.030);
+    let belly_extra = left_thick * 0.08;
 
     let l_bot = Point::new(lx, ly_bot);
     let l_top = Point::new(lx, ly_top);
     let r_bot = Point::new(rx, ry_bot);
     let r_top = Point::new(rx, ry_top);
 
-    let top_c1 = Point::new(lx + span * 0.32, ly_top + (r_top.y - ly_top) * 0.24 - dip * 0.72);
-    let top_c2 = Point::new(lx + span * 0.68, ly_top + (r_top.y - ly_top) * 0.58 - dip * 0.88);
+    let top_c1 = Point::new(lx + span * 0.33, ly_top + (r_top.y - ly_top) * 0.33 - dip);
+    let top_c2 = Point::new(lx + span * 0.67, ly_top + (r_top.y - ly_top) * 0.67 - dip);
 
     let bot_c1 = Point::new(
-        lx + span * 0.68,
-        ly_bot + (r_bot.y - ly_bot) * 0.58 - dip * 0.88 - belly_extra,
+        lx + span * 0.67,
+        ly_bot + (r_bot.y - ly_bot) * 0.67 - dip - belly_extra,
     );
     let bot_c2 = Point::new(
-        lx + span * 0.32,
-        ly_bot + (r_bot.y - ly_bot) * 0.24 - dip * 0.72 - belly_extra * 0.75,
+        lx + span * 0.33,
+        ly_bot + (r_bot.y - ly_bot) * 0.33 - dip - belly_extra,
     );
 
-    let cap_tip = Point::new(rx + right_thick * 0.24, ry_mid + right_thick * 0.22);
+    let cap_tip = Point::new(rx + right_thick * 0.14, ry_mid + right_thick * 0.14);
 
     let curve_contour = vec![
         Segment::Cubic(l_top, top_c1, top_c2, r_top),
@@ -490,7 +558,7 @@ pub fn char_at_cluster(text: &str, cluster: u32) -> Option<char> {
 
 enum StretchAction {
     SeenCurve { form: JoiningForm },
-    CurvedCut { cut: CutCandidate },
+    CurvedCut { cut: CutCandidate, form: JoiningForm },
 }
 
 struct CandidateEntry {
@@ -507,9 +575,10 @@ enum MarkShift {
     },
     CurvedCut {
         base_idx: usize,
-        cut_x: f64,
-        bowl_left: f64,
         stretch_dx: i32,
+        main_min_x: f64,
+        main_max_x: f64,
+        eye_bbs: Vec<BBox>,
     },
 }
 
@@ -528,7 +597,7 @@ pub fn has_right_overhang(contours: &[Contour], x_advance: i32, units_per_em: f6
     max_x.is_finite() && max_x > x_advance as f64 + units_per_em * 0.15
 }
 
-/// Apply contextual, pure-geometry vector Bezier Kashida elongation (`v0.5.0`)
+/// Apply contextual, pure-geometry vector Bezier Kashida elongation (`v0.9.1`)
 /// directly to shaped glyphs.
 ///
 /// Enforces `config.max_stretches_per_word` across spaces and Urdu punctuation
@@ -574,12 +643,61 @@ pub fn apply_vector_kashida_with_config(
             word_has_overhang.insert(word_id, true);
             continue;
         }
-        let gid = GlyphId(infos[i].glyph_id as u16);
-        let mut collector = OutlineCollector::new();
-        if face.outline_glyph(gid, &mut collector).is_some() {
-            let cs = collector.into_contours();
-            let upem = glyphs[i].units_per_em.max(1) as f64;
-            let _ = (&cs, upem); // Keep Bari Yeh (ے/ۓ) Final guard only; Nastaliq cascades naturally
+        // Keep Bari Yeh (ے/ۓ) Final guard only; Nastaliq cascades naturally.
+    }
+
+    let next_chars = next_base_char_map(text);
+    // Protect sacred words (`الله` / `اللہ`) and compute per-word end positions for
+    // Microsoft/Blink nearest-to-word-end tie-breaking.
+    let mut sacred_words: HashMap<usize, bool> = HashMap::new();
+    let mut word_texts: HashMap<usize, String> = HashMap::new();
+    let mut word_last_cluster: HashMap<usize, u32> = HashMap::new();
+    for (&bp, &(ch, _, wid)) in &forms {
+        if !is_word_break(ch) {
+            word_last_cluster
+                .entry(wid)
+                .and_modify(|m| {
+                    if bp > *m {
+                        *m = bp;
+                    }
+                })
+                .or_insert(bp);
+        }
+    }
+    {
+        let mut cur_wid: usize = 0;
+        let mut in_w = false;
+        for ch in text.chars() {
+            if is_word_break(ch) {
+                if in_w {
+                    cur_wid += 1;
+                    in_w = false;
+                }
+            } else {
+                in_w = true;
+                word_texts.entry(cur_wid).or_default().push(ch);
+            }
+        }
+        for (wid, w) in word_texts {
+            if is_sacred_word(&w) {
+                sacred_words.insert(wid, true);
+            }
+        }
+    }
+    // Protect multi-mark `YehBarreeFin` words (`لیے` YBc1, `پیسے` YBc1+YBc2) where separate
+    // positioned marks sit far along the tail overhang (`x_offset >= 0.50 * upem`).
+    let mut remote_mark_words: HashMap<usize, bool> = HashMap::new();
+    for i in 0..glyphs.len() {
+        if glyphs[i].x_advance != 0 {
+            continue;
+        }
+        let upem = glyphs[i].units_per_em.max(1) as f64;
+        if glyphs[i].x_offset as f64 >= upem * 0.50 {
+            if let Some(&(ch, form, wid)) = forms.get(&infos[i].cluster) {
+                if matches!(ch, 'ے' | 'ۓ') && form == JoiningForm::Final {
+                    remote_mark_words.insert(wid, true);
+                }
+            }
         }
     }
 
@@ -595,33 +713,34 @@ pub fn apply_vector_kashida_with_config(
         if is_transparent_mark(ch) || !config.eligible_chars.contains(&ch) {
             continue;
         }
-        // Protect connected `ے`/`ۓ` combos (ہے، کے، لیے، پیسے، کرتے) from breaking apart.
-        if word_has_overhang.get(&word_id).copied().unwrap_or(false) {
+        // Protect connected `ے`/`ۓ` combos from breaking apart: never stretch a preceding
+        // glyph perched over `YehBarreeFin`'s overhang — only allow stretching `ے`/`ۓ` itself,
+        // where shifting `x >= cut_x` and `x_advance` by `+stretch_dx` keeps the neck join locked.
+        let nxt = next_chars.get(&infos[i].cluster).copied().flatten();
+        if is_forbidden_kashida_pair(ch, nxt) {
+            continue;
+        }
+        // Gutub & Al-Nazer Table 1: only allow stretching after dual-joining letters
+        // (keeping Bari Yeh Final self-stretch allowed since it elongates its own bowl).
+        if !accepts_kashida_after(ch) && !(matches!(ch, 'ے' | 'ۓ') && form == JoiningForm::Final) {
+            continue;
+        }
+        if sacred_words.get(&word_id).copied().unwrap_or(false) {
+            continue;
+        }
+        if remote_mark_words.get(&word_id).copied().unwrap_or(false) {
+            continue;
+        }
+        if word_has_overhang.get(&word_id).copied().unwrap_or(false)
+            && !(matches!(ch, 'ے' | 'ۓ') && form == JoiningForm::Final)
+        {
             continue;
         }
 
         let gid = GlyphId(infos[i].glyph_id as u16);
         let upem = glyphs[i].units_per_em.max(1) as f64;
 
-        // 1) Initial / medial Seen & Sheen -> seamless diagonal kashida-e-seen curve.
-        if SEEN_CHARS.contains(&ch) {
-            if config.enable_seen_curve && matches!(form, JoiningForm::Initial | JoiningForm::Medial)
-            {
-                let priority = if form == JoiningForm::Initial {
-                    90.0
-                } else {
-                    82.0
-                };
-                by_word.entry(word_id).or_default().push(CandidateEntry {
-                    priority,
-                    glyph_idx: i,
-                    action: StretchAction::SeenCurve { form },
-                });
-            }
-            continue;
-        }
-
-        // 2) Sweeping final/isolated bowls.
+        // Tier 1: Final/Isolated sweeping flat bowls (`ف`, `ب`, `پ`, `ت`, `ٹ`, `ث`, `ک`, `گ`, `ے`).
         if FINAL_BOWL_CHARS.contains(&ch)
             && matches!(form, JoiningForm::Final | JoiningForm::Isolated)
         {
@@ -632,19 +751,91 @@ pub fn apply_vector_kashida_with_config(
             let contours = collector.into_contours();
             if let Some(cut) = find_best_cut(&contours, upem, config) {
                 let base_prio = match ch {
-                    'ف' | 'ق' | 'ب' | 'پ' | 'ت' | 'ٹ' | 'ث' | 'ے' => 100.0,
-                    _ => 88.0,
+                    'ف' | 'ب' | 'پ' | 'ت' | 'ٹ' | 'ث' | 'ے' => 100.0,
+                    _ => 92.0,
                 };
                 by_word.entry(word_id).or_default().push(CandidateEntry {
                     priority: base_prio - cut.score * 10.0,
                     glyph_idx: i,
-                    action: StretchAction::CurvedCut { cut },
+                    action: StretchAction::CurvedCut { cut, form },
                 });
             }
             continue;
         }
 
-        // 3) Lower-priority broad medial sweeps.
+        // Tier 2: Authentic Nastaliq medial/initial calligraphic joints (`ع`, `چ`/`ج`/`ح`/`خ`, `ف`, `ی`, `م`).
+        if form == JoiningForm::Medial
+            && matches!(ch, 'ع' | 'غ' | 'چ' | 'ج' | 'ح' | 'خ' | 'ف' | 'ی')
+            && nxt.map_or(false, accepts_kashida_before)
+        {
+            let mut collector = OutlineCollector::new();
+            if face.outline_glyph(gid, &mut collector).is_none() {
+                continue;
+            }
+            let contours = collector.into_contours();
+            if let Some(cut) = find_best_cut(&contours, upem, config) {
+                let base_prio = match ch {
+                    'ع' => 96.0,
+                    'چ' => 95.0,
+                    'ف' => 94.0,
+                    'ی' => 92.0,
+                    _ => 86.0,
+                };
+                by_word.entry(word_id).or_default().push(CandidateEntry {
+                    priority: base_prio - cut.score * 10.0,
+                    glyph_idx: i,
+                    action: StretchAction::CurvedCut { cut, form },
+                });
+            }
+            continue;
+        }
+
+        if form == JoiningForm::Initial
+            && (INITIAL_SWEEP_CHARS.contains(&ch) || matches!(ch, 'غ' | 'ج' | 'چ' | 'ح' | 'خ'))
+            && nxt.map_or(false, accepts_kashida_before)
+            && !matches!(nxt, Some('و' | 'ی'))
+        {
+            let mut collector = OutlineCollector::new();
+            if face.outline_glyph(gid, &mut collector).is_none() {
+                continue;
+            }
+            let contours = collector.into_contours();
+            if let Some(cut) = find_best_cut(&contours, upem, config) {
+                if cut.main_width >= upem * 0.22 {
+                    let base_prio = match ch {
+                        'ع' => 91.0,
+                        'م' => 84.0,
+                        _ => 78.0,
+                    };
+                    by_word.entry(word_id).or_default().push(CandidateEntry {
+                        priority: base_prio - cut.score * 10.0,
+                        glyph_idx: i,
+                        action: StretchAction::CurvedCut { cut, form },
+                    });
+                }
+            }
+            continue;
+        }
+
+        // Tier 3: Initial / medial Seen & Sheen -> seamless diagonal kashida-e-seen curve.
+        if SEEN_CHARS.contains(&ch) {
+            if config.enable_seen_curve && matches!(form, JoiningForm::Initial | JoiningForm::Medial)
+            {
+                let priority = if form == JoiningForm::Initial {
+                    82.0
+                } else {
+                    76.0
+                };
+                by_word.entry(word_id).or_default().push(CandidateEntry {
+                    priority,
+                    glyph_idx: i,
+                    action: StretchAction::SeenCurve { form },
+                });
+            }
+            continue;
+        }
+
+        // Tier 4: Fallback broad medial sweeps (`ل`, `ب`, `ت`, `ک`, `گ`, `ص`, `ض`).
         if MEDIAL_SWEEP_CHARS.contains(&ch) && form == JoiningForm::Medial {
             let mut collector = OutlineCollector::new();
             if face.outline_glyph(gid, &mut collector).is_none() {
@@ -652,11 +843,11 @@ pub fn apply_vector_kashida_with_config(
             }
             let contours = collector.into_contours();
             if let Some(cut) = find_best_cut(&contours, upem, config) {
-                if cut.main_width >= upem * 0.48 {
+                if cut.main_width >= upem * 0.22 {
                     by_word.entry(word_id).or_default().push(CandidateEntry {
-                        priority: 55.0 - cut.score * 10.0,
+                        priority: 56.0 - cut.score * 10.0,
                         glyph_idx: i,
-                        action: StretchAction::CurvedCut { cut },
+                        action: StretchAction::CurvedCut { cut, form },
                     });
                 }
             }
@@ -690,7 +881,7 @@ pub fn apply_vector_kashida_with_config(
 
             match entry.action {
                 StretchAction::SeenCurve { form } => {
-                    let stretch_dx = (strength * upem * 0.68).round() as i32;
+                    let stretch_dx = (strength * upem * 0.78).round() as i32;
                     if stretch_dx <= 0 {
                         continue;
                     }
@@ -710,9 +901,15 @@ pub fn apply_vector_kashida_with_config(
                     );
                     stretched_count += 1;
                 }
-                StretchAction::CurvedCut { cut } => {
+                StretchAction::CurvedCut { cut, form } => {
                     let width_ratio = (cut.main_width / upem).min(1.0);
-                    let base_stretch = upem * (0.35 + 0.55 * width_ratio);
+                    let base_stretch = if matches!(form, JoiningForm::Medial | JoiningForm::Initial) {
+                        // Balanced InPage K-Always medial & initial connector length (`v0.9.2`).
+                        upem * (0.62 + 0.18 * width_ratio)
+                    } else {
+                        // Sleek, authoritative final/isolated bowl sweep (`v0.9.2`).
+                        upem * (0.60 + 0.28 * width_ratio)
+                    };
                     let stretch_dx = (strength * base_stretch).round() as i32;
                     if stretch_dx <= 0 {
                         continue;
@@ -730,13 +927,22 @@ pub fn apply_vector_kashida_with_config(
                     );
                     glyphs[i].path_d = contours_to_svg_d(&stretched);
                     glyphs[i].x_advance = glyphs[i].x_advance.saturating_add(stretch_dx);
+                    let main_bb = cut.bbs[cut.main_idx];
+                    let eye_bbs: Vec<BBox> = cut
+                        .bbs
+                        .iter()
+                        .enumerate()
+                        .filter(|&(idx, bb)| idx != cut.main_idx && main_bb.contains(bb, 1.0))
+                        .map(|(_, &bb)| bb)
+                        .collect();
                     cluster_shifts.insert(
                         infos[i].cluster,
                         MarkShift::CurvedCut {
                             base_idx: i,
-                            cut_x: cut.cut_x,
-                            bowl_left: cut.bowl_left,
                             stretch_dx,
+                            main_min_x: main_bb.min_x,
+                            main_max_x: main_bb.max_x,
+                            eye_bbs,
                         },
                     );
                     stretched_count += 1;
@@ -793,31 +999,44 @@ pub fn apply_vector_kashida_with_config(
                     let dx = (desired_abs_x - cur_abs_x).round() as i32;
                     glyphs[m_idx].x_offset = glyphs[m_idx].x_offset.saturating_add(dx);
 
-                    let min_clear = glyphs[base_idx].y_offset as f64 + curve_apex_y + upem * 0.09;
+                    let min_clear = glyphs[base_idx].y_offset as f64 + curve_apex_y + upem * 0.055;
                     if (glyphs[m_idx].y_offset as f64 + mark_min_y) < min_clear {
                         glyphs[m_idx].y_offset = (glyphs[base_idx].y_offset as f64
                             + curve_apex_y
-                            + upem * 0.135
+                            + upem * 0.09
                             - mark_min_y)
                             .round() as i32;
                     }
                 }
                 MarkShift::CurvedCut {
                     base_idx,
-                    cut_x,
-                    bowl_left,
                     stretch_dx,
+                    main_min_x,
+                    main_max_x,
+                    ref eye_bbs,
                 } => {
+                    let upem = glyphs[base_idx].units_per_em.max(1) as f64;
+                    let eye_tol = upem * 0.08;
                     let mark_abs_x =
                         base_pen_x[m_idx] as f64 + glyphs[m_idx].x_offset as f64 + mark_cx;
                     let base_abs_origin =
                         base_pen_x[base_idx] as f64 + glyphs[base_idx].x_offset as f64;
                     let local_x = mark_abs_x - base_abs_origin;
 
-                    if local_x >= cut_x {
+                    // Dots anchored over a closed loop head (ف، ق، ص، ض) follow +stretch_dx.
+                    // Bowl dots (ب، پ، ت، ٹ، ث) truly re-center over the stretched bowl midpoint.
+                    let over_eye = eye_bbs
+                        .iter()
+                        .any(|e| local_x >= e.min_x - eye_tol && local_x <= e.max_x + eye_tol);
+                    if over_eye {
                         glyphs[m_idx].x_offset =
                             glyphs[m_idx].x_offset.saturating_add(stretch_dx);
-                    } else if local_x >= bowl_left {
+                    } else if local_x >= main_min_x - eye_tol && local_x <= main_max_x + eye_tol {
+                        let target_cx = 0.5 * (main_min_x + main_max_x + stretch_dx as f64);
+                        let dx = (target_cx - local_x).clamp(0.0, stretch_dx as f64);
+                        glyphs[m_idx].x_offset =
+                            glyphs[m_idx].x_offset.saturating_add(dx.round() as i32);
+                    } else {
                         glyphs[m_idx].x_offset = glyphs[m_idx]
                             .x_offset
                             .saturating_add((stretch_dx as f64 * 0.5).round() as i32);

@@ -1,8 +1,8 @@
-//! CLI preview generator for `kashida-bezier` v0.5.0.
+//! CLI preview generator for `kashida-bezier` v0.5.3.
 //!
 //! Usage:
 //! ```sh
-//! cargo run --release --bin kashida-preview -- /path/to/NotoNastaliqUrdu-Regular.ttf kashida_v050_preview.html
+//! cargo run --release --bin kashida-preview -- /path/to/NotoNastaliqUrdu-Regular.ttf kashida_v053_preview.html
 //! ```
 
 use kashida_bezier::{apply_vector_kashida, shape_rtl, GlyphPath};
@@ -13,25 +13,15 @@ use std::fs;
 use std::time::Instant;
 
 const WORDS: &[&str] = &[
-    "شکر",
-    "پرستار",
     "پرستش",
-    "سچائی",
-    "مسیح",
-    "آزمائشی",
-    "صحراؤں",
-    "ستاروں",
-    "خوشیوں",
-    "مسافروں",
-    "جستجو",
-    "صمیم",
-    "سفر",
-    "کوائف",
-    "سلام",
-    "پاکستان",
-    "انصاف",
+    "بخدمت",
+    "تحصیلدار",
+    "درستی",
+    "گزارش",
+    "العارض",
+    "ہے",
+    "کے",
 ];
-const FULL_LINE: &str = "خُداوند کا شکر کرو کیونکہ وہ بھلا ہے۔";
 const STRENGTHS: &[f32] = &[0.0, 0.4, 0.8];
 
 fn render_svg(glyphs: &[GlyphPath]) -> (String, i32) {
@@ -78,7 +68,7 @@ fn main() {
     let out_path = args
         .get(2)
         .map(String::as_str)
-        .unwrap_or("kashida_v050_preview.html");
+        .unwrap_or("kashida_v053_preview.html");
 
     let font_bytes = fs::read(font_path).unwrap_or_else(|e| {
         eprintln!("Failed to read font '{font_path}': {e}");
@@ -90,30 +80,6 @@ fn main() {
     });
 
     let mut body = String::new();
-
-    // Full multi-word Urdu line section
-    let _ = write!(
-        body,
-        r##"<section style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px;margin-bottom:16px;break-inside:avoid">"##
-    );
-    let _ = write!(
-        body,
-        r##"<div style="font-size:20px;font-weight:600;margin-bottom:10px;direction:rtl">{FULL_LINE}</div>"##
-    );
-    for &strength in STRENGTHS {
-        let (mut glyphs, infos) = shape_rtl(&face, FULL_LINE);
-        let t0 = Instant::now();
-        let count = apply_vector_kashida(&face, &mut glyphs, &infos, FULL_LINE, strength);
-        let us = t0.elapsed().as_micros();
-        let (svg, adv) = render_svg(&glyphs);
-        let _ = write!(
-            body,
-            r##"<div style="border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-bottom:8px"><div style="font-size:11px;color:#475569;margin-bottom:6px">strength={strength:.1} · adv={adv} · {count} stretched · {us}µs</div>{svg}</div>"##
-        );
-    }
-    body.push_str("</section>");
-
-    // Single-word stress-test cards
     for word in WORDS {
         let _ = write!(
             body,
@@ -138,7 +104,7 @@ fn main() {
     }
 
     let html = format!(
-        r##"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>kashida-bezier v0.5.0 preview</title></head><body style="font-family:system-ui,sans-serif;background:#f8fafc;padding:24px;max-width:1100px;margin:0 auto"><h1 style="margin-top:0">kashida-bezier v0.5.0 preview</h1>{body}</body></html>"##
+        r##"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>kashida-bezier v0.5.3 preview</title></head><body style="font-family:system-ui,sans-serif;background:#f8fafc;padding:24px;max-width:1100px;margin:0 auto"><h1 style="margin-top:0">kashida-bezier v0.5.3 preview</h1>{body}</body></html>"##
     );
     fs::write(out_path, html).unwrap_or_else(|e| {
         eprintln!("Failed to write '{out_path}': {e}");

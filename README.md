@@ -1,33 +1,22 @@
-# Changelog
+# kashida-bezier (v0.9.0)
 
-All notable changes to `kashida-bezier` are documented here.
+Pure-geometry, vector Bezier Kashida elongation engine for **any** Urdu, Arabic, or Persian TTF/OTF font — **no proprietary fonts bundled, no font patching**.
 
-## [v0.5.2] - 2026-12-24
-### Fixed
-- Scoped right-overhang protection strictly to final Bari Yeh (`ے` / `ۓ`) so diagonal Nastaliq cascades (`شکر`, `پرستار`, `پرستش`, `سچائی`) stretch properly in `Noto Nastaliq Urdu` while keeping `ہے`, `کے`, `لیے`, `پیسے`, `کرتے` intact.
+Repository: <https://github.com/anos-masih/kashida-bezier>
 
-## [v0.5.1] - 2026-12-22
-### Added
-- Right-overhang guard protecting connected final Bari Yeh (`ے` / `ۓ`) combos.
-- Unit test covering `YehBarreeFin` overhang detection.
-### Fixed
-- Explicit `units_per_em as u16` / `i16` casts for `rustybuzz 0.20` + `ttf-parser 0.25`.
-- Raw string delimiters (`r##"..."##`) in `src/bin/preview.rs`.
+## What's New in v0.9.0
 
-## [v0.5.0] - 2026-12-22
-### Changed
-- Seamless `kashida-e-seen` endpoint and stroke-thickness matching along Nastaliq diagonal.
-- Tightened `bridge_curved_span` curvature (`0.032` / `0.026`) for cleaner bowls at high strength.
-### Fixed
-- Diacritic, ZWNJ, and Urdu punctuation (`،`, `۔`, `؟`, `؛`) word-splitting safety.
+- **Bold, uniform medial & initial connector lengths**: Fixed narrow stubby medial extensions by decoupling `JoiningForm::Medial | Initial` (`0.76 + 0.16 * width_ratio`) from tiny glyph widths, boosting final bowls (`0.64 + 0.30 * width_ratio`) and *madd-e-seen* (`0.78 em`) to match **Jameel Noori Nastaleeq Kasheeda / InPage 3.0 `K-Always`**.
+- **Universal TTF/OTF rules**: Gutub & Al-Nazer Table 1 (`accepts_kashida_before`, `accepts_kashida_after`), `is_lam_alef_pair` (`لا`/`لآ`/`لأ`/`لإ`), `is_sacred_word` (`الله`/`اللہ`), `is_forbidden_kashida_pair` (`ص`/`ض`+`و`, `م`+`و`/`ی`).
+- **4-tier calligraphic priority + zero-break `ے` handling**: Clean single-glyph `YehBarreeFin` self-stretch (`کے`, `ہے`, `جائے`, `رہتے`, `کرتے`, `میرے`) with multi-mark protection (`لیے`, `پیسے`), ultra-sleek dip (`0.012 / 0.010`), and eye-aware nuqta centering.
 
-## [v0.4.0] - 2026-12-22
-### Added
-- Contextual `JoiningForm` classification (`Isolated`, `Initial`, `Medial`, `Final`).
-- `build_kashida_curve` smooth sweep for initial/medial `س`/`ش`.
-- `max_stretches_per_word` limit (default `1`).
+## Build, Test & Preview
 
-## [v0.3.0] - 2026-12-22
-### Added
-- Initial public release of `kashida-bezier` (MIT OR Apache-2.0).
-- Pure-geometry vector Bezier Kashida engine with SVG preview binary.
+```sh
+cargo test
+cargo run --release --bin kashida-preview -- /path/to/NotoNastaliqUrdu-Regular.ttf kashida_v090_preview.html
+```
+
+## License
+
+Dual-licensed under `MIT OR Apache-2.0`.

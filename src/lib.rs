@@ -1,4 +1,4 @@
-//! # kashida-bezier (v0.4.0)
+//! # kashida-bezier (v0.9.1)
 //!
 //! Pure-geometry vector Bezier Kashida elongation engine for Urdu, Arabic, and
 //! Persian TTF/OTF fonts. Works directly on shaped glyph outlines at runtime —
@@ -9,6 +9,7 @@ pub mod kashida;
 pub mod shaper;
 pub mod svg_path;
 
+pub use geometry::{bridge_curved_span, bridge_curved_span_tangent};
 pub use kashida::{
     apply_vector_kashida_with_config, build_kashida_curve, compute_joining_forms, find_best_cut, has_right_overhang,
     CutCandidate, JoiningForm, KashidaConfig, KashidaCurve, DEFAULT_ELIGIBLE_CHARS,
@@ -30,7 +31,7 @@ pub struct GlyphPath {
     pub descender: i16,
 }
 
-/// Apply contextual calligraphic vector Kashida elongations (`v0.4.0`) directly
+/// Apply contextual calligraphic vector Kashida elongations (`v0.9.1`) directly
 /// to a slice of shaped [`GlyphPath`]s using [`KashidaConfig::default()`].
 ///
 /// - Replaces initial/medial `س`/`ش` teeth with one smooth tapered `kashida-e-seen` curve.

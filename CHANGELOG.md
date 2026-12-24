@@ -1,33 +1,35 @@
 # Changelog
 
+## [0.9.2] - 2026-12-24
+### Fixed
+- **Clamped G1 tangent blending** in `bridge_curved_span_tangent()` (`src/geometry.rs`): keeps gentle entry/exit continuity on sloped Nastaliq bowls without bringing back S-wave wobble (`max_tilt = min(dip * 0.45, upem * 0.006)`).
+- **True bowl-midpoint nuqta centering** in both `stretch_contours_curved()` and `MarkShift::CurvedCut`: bowl dots (`ب`/`پ`/`ت`/`ٹ`/`ث`/`ن`) now truly re-center over `0.5 * (main_min_x + main_max_x + stretch_dx)` (clamped to `[0, stretch_dx]`) instead of blindly shifting by `0.5 * stretch_dx`.
+- **Wired Gutub & Al-Nazer Table 1 rules**: `accepts_kashida_after()`, `accepts_kashida_before()`, and `INITIAL_SWEEP_CHARS` are now actively enforced inside `apply_vector_kashida_with_config()`.
+- **Cleaner `madd-e-seen` seam & balanced InPage lengths**: refined `build_kashida_curve()` `cap_tip` (`0.14`) and `dip` (`0.028/0.030`), and tightened medial/initial stretch floor (`0.62 + 0.18 * width_ratio`).
+- Removed dead `let _ = (&cs, upem)` stub in overhang detection loop.
+
+
 All notable changes to `kashida-bezier` are documented here.
 
-## [v0.5.2] - 2026-12-24
-### Fixed
-- Scoped right-overhang protection strictly to final Bari Yeh (`ے` / `ۓ`) so diagonal Nastaliq cascades (`شکر`, `پرستار`, `پرستش`, `سچائی`) stretch properly in `Noto Nastaliq Urdu` while keeping `ہے`, `کے`, `لیے`, `پیسے`, `کرتے` intact.
+## [0.9.0] - 2026-12-24
+### Fixed (Bold, Uniform Medial/Initial Connector Lengths — Jameel Noori Kasheeda / InPage Match)
+- **Root cause fixed — decoupled medial/initial length from narrow `main_width`**: Previously `0.36 + 0.52 * width_ratio` made narrow medial letters (`تحصیلدار` `ی`, `تعلق` `ع`, `العارض` `ع`) half as long as final bowls, looking stubby and awkward.
+  - **Medial / Initial connectors** (`JoiningForm::Medial | Initial`): `upem * (0.76 + 0.16 * width_ratio)` → bold, uniform `0.80`–`0.92 em` sweep regardless of narrow glyph head width.
+  - **Final / Isolated flat bowls**: `upem * (0.64 + 0.30 * width_ratio)` → sleek, authoritative `0.85`–`0.94 em` sweep.
+  - ***Madd-e-Seen* (`س`/`ش`)**: boosted `0.62` → `0.78 em` for authentic Jameel Noori Kasheeda / InPage `K-Always` rhythm.
+- **Lowered narrow medial fallback threshold**: `0.30` → `0.22 * upem` so valid medial connectors are never skipped.
 
-## [v0.5.1] - 2026-12-22
-### Added
-- Right-overhang guard protecting connected final Bari Yeh (`ے` / `ۓ`) combos.
-- Unit test covering `YehBarreeFin` overhang detection.
-### Fixed
-- Explicit `units_per_em as u16` / `i16` casts for `rustybuzz 0.20` + `ttf-parser 0.25`.
-- Raw string delimiters (`r##"..."##`) in `src/bin/preview.rs`.
+### Preserved
+- **Universal TTF/OTF rules (Gutub & Al-Nazer Table 1 + Blink/Word spec)**: `accepts_kashida_before`, `accepts_kashida_after`, `is_lam_alef_pair` (`لا`/`لآ`/`لأ`/`لإ`), `is_sacred_word` (`الله`/`اللہ`/`لله`/`للہ`), `is_forbidden_kashida_pair` (`ص`/`ض`+`و`, `م`+`و`/`ی`).
+- **4-tier calligraphic priority & zero-break `ے` handling**: Single-glyph `YehBarreeFin` (`کے`, `ہے`, `جائے`, `رہتے`, `کرتے`) and isolated `YehBarreeSep` (`میرے`) stretch cleanly; multi-mark `لیے`/`پیسے` stay locked via `remote_mark_words`.
+- **Ultra-sleek dip & eye-aware nuqta centering**: `0.012 / 0.010` bowl dip, `0.038 / 0.042` *madd-e-seen* dip, loop dots `+stretch_dx`, bowl dots `+stretch_dx * 0.5`.
+- **Compile compatibility**: Explicit `face.units_per_em() as u16`, `face.ascender() as i16`, `face.descender() as i16` casts in `src/shaper.rs` and `r##"..."##` raw strings in `src/bin/preview.rs`.
 
-## [v0.5.0] - 2026-12-22
-### Changed
-- Seamless `kashida-e-seen` endpoint and stroke-thickness matching along Nastaliq diagonal.
-- Tightened `bridge_curved_span` curvature (`0.032` / `0.026`) for cleaner bowls at high strength.
-### Fixed
-- Diacritic, ZWNJ, and Urdu punctuation (`،`, `۔`, `؟`, `؛`) word-splitting safety.
+## [0.8.0] - 2026-12-24
+- Added Gutub & Al-Nazer Table 1 applicability helpers, `is_lam_alef_pair()`, and `is_sacred_word()`.
 
-## [v0.4.0] - 2026-12-22
-### Added
-- Contextual `JoiningForm` classification (`Isolated`, `Initial`, `Medial`, `Final`).
-- `build_kashida_curve` smooth sweep for initial/medial `س`/`ش`.
-- `max_stretches_per_word` limit (default `1`).
+## [0.7.0] - 2026-12-24
+- Added 4-tier classical Nastaliq calligraphy priority, `is_forbidden_kashida_pair()`, and `remote_mark_words` guard for `لیے`/`پیسے`.
 
-## [v0.3.0] - 2026-12-22
-### Added
-- Initial public release of `kashida-bezier` (MIT OR Apache-2.0).
-- Pure-geometry vector Bezier Kashida engine with SVG preview binary.
+## [0.6.0]–[0.6.2]
+- Calibrated InPage 3.0 `K-Always` curve dips, flat-bowl filtering (`FINAL_BOWL_CHARS`), zero-break `YehBarreeFin` self-stretch, and expanded medial/initial sweeps.

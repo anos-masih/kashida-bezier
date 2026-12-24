@@ -443,6 +443,50 @@ impl OutlineBuilder for OutlineCollector {
 ///
 /// The bottom edge dips slightly more than the top edge to introduce a subtle,
 /// authentic Nastaliq qalam thickness swell in the belly of the bowl.
+/// Build a C1/G1 tangent-blended shallow cubic Bezier bridge across a stretched
+/// bowl (`v0.5.3`), matching local entry/exit slopes for smooth, level Jameel Noori
+/// Nastaleeq Kasheeda curvature without angular corners.
+#[inline]
+pub fn bridge_curved_span_tangent(
+    p_start: Point,
+    p_end: Point,
+    start_deriv: Point,
+    end_deriv: Point,
+    units_per_em: f64,
+    is_top_edge: bool,
+) -> Segment {
+    let dx = p_end.x - p_start.x;
+    let dy = p_end.y - p_start.y;
+    if dx.abs() < 1e-6 {
+        return Segment::Line(p_start, p_end);
+    }
+
+    // Clamped G1 tangent-blended Nastaliq Kasheeda arc (`v0.9.2`).
+    // Preserves gentle entry/exit continuity on sloped bowls without S-wave wobble.
+    let _ = dy;
+    let dip = (dx.abs() * 0.014).min(units_per_em * 0.012);
+    let edge_dip = dip * if is_top_edge { 0.75 } else { 1.15 };
+    let h = dx / 3.0;
+    let max_tilt = (dip * 0.45).min(units_per_em * 0.006);
+
+    let s_slope = if start_deriv.x.abs() > 1e-4 {
+        (start_deriv.y / start_deriv.x).clamp(-0.35, 0.35)
+    } else {
+        0.0
+    };
+    let e_slope = if end_deriv.x.abs() > 1e-4 {
+        (end_deriv.y / end_deriv.x).clamp(-0.35, 0.35)
+    } else {
+        0.0
+    };
+    let s_tilt = (s_slope * h * 0.22).clamp(-max_tilt, max_tilt);
+    let e_tilt = (e_slope * h * 0.22).clamp(-max_tilt, max_tilt);
+
+    let c1 = Point::new(p_start.x + h, p_start.y - edge_dip + s_tilt);
+    let c2 = Point::new(p_end.x - h, p_end.y - edge_dip - e_tilt);
+    Segment::Cubic(p_start, c1, c2, p_end)
+}
+
 #[inline]
 pub fn bridge_curved_span(
     p_start: Point,
@@ -450,13 +494,14 @@ pub fn bridge_curved_span(
     units_per_em: f64,
     is_top_edge: bool,
 ) -> Segment {
-    let dx = p_end.x - p_start.x;
-    let dy = p_end.y - p_start.y;
-    let dip = (dx.abs() * 0.032).min(units_per_em * 0.026);
-    let edge_dip = dip * if is_top_edge { 0.85 } else { 1.15 };
-    let c1 = Point::new(p_start.x + dx * 0.33, p_start.y + dy * 0.33 - edge_dip);
-    let c2 = Point::new(p_start.x + dx * 0.67, p_start.y + dy * 0.67 - edge_dip);
-    Segment::Cubic(p_start, c1, c2, p_end)
+    bridge_curved_span_tangent(
+        p_start,
+        p_end,
+        Point::new(1.0, 0.0),
+        Point::new(1.0, 0.0),
+        units_per_em,
+        is_top_edge,
+    )
 }
 
 /// Stretch glyph contours horizontally across vertical cut `cut_x` by `+stretch_dx`,
@@ -468,25 +513,42 @@ pub fn stretch_contours_curved(
     bbs: &[BBox],
     cut_x: f64,
     stretch_dx: f64,
-    bowl_left: f64,
+    _bowl_left: f64,
     y_mid: f64,
     units_per_em: f64,
 ) -> Vec<Contour> {
     let main_bb = bbs[main_idx];
+    // Inner counters (eyes of ف، ق، ص، ض) so loop dots stay anchored over the loop head.
+    let eye_bbs: Vec<BBox> = bbs
+        .iter()
+        .enumerate()
+        .filter(|&(k, bb)| k != main_idx && main_bb.contains(bb, 1.0))
+        .map(|(_, &bb)| bb)
+        .collect();
+    let eye_tol = units_per_em * 0.08;
+
     let mut out = Vec::with_capacity(contours.len());
 
     for (i, contour) in contours.iter().enumerate() {
         let bb = bbs[i];
 
-        // Floating nuqta / dot contour detached from the main stroke
+        // Floating nuqta / dot contour detached from the main stroke:
+        // loop-head dots follow the right eye (+stretch_dx); bowl dots truly re-center
+        // over the stretched bowl midpoint (clamped to [0, stretch_dx] so they never overshoot).
         if i != main_idx && !main_bb.contains(&bb, 1.0) {
             let cx = bb.center_x();
-            let shift = if cx >= cut_x {
+            let over_eye = eye_bbs
+                .iter()
+                .any(|e| cx >= e.min_x - eye_tol && cx <= e.max_x + eye_tol);
+            let shift = if over_eye {
                 stretch_dx
-            } else if cx >= bowl_left {
-                stretch_dx * 0.5
+            } else if cx >= main_bb.min_x - eye_tol && cx <= main_bb.max_x + eye_tol {
+                let target_cx = 0.5 * (main_bb.min_x + main_bb.max_x + stretch_dx);
+                let lo = stretch_dx.min(0.0);
+                let hi = stretch_dx.max(0.0);
+                (target_cx - cx).clamp(lo, hi)
             } else {
-                0.0
+                stretch_dx * 0.5
             };
             out.push(contour.iter().map(|s| s.shift_x(shift)).collect());
             continue;
@@ -526,9 +588,11 @@ pub fn stretch_contours_curved(
             if is_r != next_r {
                 let avg_y = 0.5 * (seg.end().y + next_seg.start().y);
                 let is_top = avg_y >= y_mid;
-                rebuilt.push(bridge_curved_span(
+                rebuilt.push(bridge_curved_span_tangent(
                     seg.end(),
                     next_seg.start(),
+                    seg.deriv(1.0),
+                    next_seg.deriv(0.0),
                     units_per_em,
                     is_top,
                 ));
