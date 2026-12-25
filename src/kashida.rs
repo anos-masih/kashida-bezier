@@ -799,7 +799,8 @@ pub fn apply_vector_kashida_with_config(
         // For single-char glyphs, require eligible_chars.
         // For multi-char ligatures (Jameel Noori Nastaleeq Regular), NEVER use SeenCurve
         // (it would erase the other letters in the ligature!). Only allow safe CurvedCut.
-        if !is_ligature && !config.eligible_chars.contains(&ch) {
+        // Explicit Nastaliq rule: Noon Ghunna (`ں`) is never stretched.
+        if !is_ligature && (ch == 'ں' || !config.eligible_chars.contains(&ch)) {
             continue;
         }
         if is_ligature {
@@ -872,7 +873,8 @@ pub fn apply_vector_kashida_with_config(
             let contours = collector.into_contours();
             if let Some(cut) = find_best_cut(&contours, upem, config) {
                 let base_prio = match ch {
-                    'ف' | 'ب' | 'پ' | 'ت' | 'ٹ' | 'ث' | 'ے' => 100.0,
+                    'ے' | 'ۓ' => 108.0,
+                    'ف' | 'ب' | 'پ' | 'ت' | 'ٹ' | 'ث' => 100.0,
                     _ => 92.0,
                 };
                 by_word.entry(word_id).or_default().push(CandidateEntry {
@@ -1186,4 +1188,57 @@ pub fn apply_vector_kashida_with_config(
     }
 
     stretched_count
+}
+
+
+/// Line-level vector Bezier Kashida justification (`v1.0.0`).
+///
+/// Allocates `slack_units` across the line's eligible words instead of applying
+/// one uniform `strength` globally. Preserves every `v0.9.4` safety guard
+/// (multi-char ligature detection, `is_stable_cut_run`, `stretch_contours_curved_ex`,
+/// `لا`/`اللہ`, `ص+و`/`م+و/ی`, `ں` exclusion, and multi-mark `YehBarreeFin` protection).
+///
+/// Returns `(total_added_advance_units, stretched_glyph_count)`.
+pub fn justify_line_vector_kashida(
+    face: &rustybuzz::Face,
+    glyphs: &mut [GlyphPath],
+    infos: &[rustybuzz::GlyphInfo],
+    text: &str,
+    slack_units: i32,
+    config: &KashidaConfig,
+) -> (i32, usize) {
+    if slack_units <= 0
+        || glyphs.is_empty()
+        || glyphs.len() != infos.len()
+        || config.max_stretches_per_word == 0
+    {
+        return (0, 0);
+    }
+
+    let natural_adv: i32 = glyphs
+        .iter()
+        .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));
+
+    // Probe unit gain at strength = 1.0 on a cloned glyph slice (fast, pure in-memory).
+    let mut probe = glyphs.to_vec();
+    let probe_count = apply_vector_kashida_with_config(face, &mut probe, infos, text, 1.0, config);
+    if probe_count == 0 {
+        return (0, 0);
+    }
+    let unit_adv: i32 = probe
+        .iter()
+        .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));
+    let unit_gain = unit_adv.saturating_sub(natural_adv);
+    if unit_gain <= 0 {
+        return (0, 0);
+    }
+
+    // Solve proportional strength so the line flushes cleanly without overshooting.
+    let target_strength = ((slack_units as f64) / (unit_gain as f64)).clamp(0.10, 1.35) as f32;
+    let count =
+        apply_vector_kashida_with_config(face, glyphs, infos, text, target_strength, config);
+    let final_adv: i32 = glyphs
+        .iter()
+        .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));
+    (final_adv.saturating_sub(natural_adv), count)
 }

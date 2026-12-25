@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.0.0] - 2026-12-25
+### Added (Line-Level Slack Justification & Nastaliq End-Letter Rules)
+- **`justify_line_vector_kashida(face, glyphs, infos, text, slack_units, config) -> (i32, usize)`**: Line-level slack-filling API built directly on top of `v0.9.4`. Instead of applying one uniform `strength` globally, probes natural vs unit Kashida advance gain and allocates `slack_units` proportionally across the line's eligible words (so lines flush cleanly without double word-spacing justification).
+- **Explicit `ں` (Noon Ghunna) exclusion**: Words ending in `ں` (`ہیں`, `میں` final, `لوگوں`, `خوشیوں`, `ستاروں`) are strictly never stretched even with custom `eligible_chars`.
+- **Boosted `ے`/`ۓ` word-end priority (`108.0`)**: Single-glyph `YehBarreeFin` and isolated `YehBarreeSep` win first priority in their word when safe, while multi-mark `لیے`/`پیسے` remain strictly protected via `remote_mark_words`.
+
+### Preserved (from v0.9.4)
+- Whole-word ligature detection (`compute_cluster_spans`), flat-run cut stability (`is_stable_cut_run`), and cut-relative nuqta anchoring (`stretch_contours_curved_ex`) for `Jameel Noori Nastaleeq Regular`.
+- Thin-to-thick qalam bowl arcs (`bridge_curved_span_tangent()` `0.048/0.052` upem) and `madd-e-seen` (`build_kashida_curve()`) contrast for `Gulzar` and `Noto Nastaliq Urdu`.
+- Gutub & Al-Nazer Table 1 rules (`accepts_kashida_before`/`after`), `is_lam_alef_pair()`, `is_sacred_word()`, `is_forbidden_kashida_pair()`.
+- Compile compatibility: explicit `face.units_per_em() as u16`, `ascender as i16`, `descender as i16` casts in `src/shaper.rs` and `r##"..."##` raw strings in `src/bin/preview.rs`.
+
+
 ## [0.9.4] - 2026-12-25
 ### Fixed (Multi-Font / Ligature Safety — Jameel Noori Nastaleeq Regular)
 - **Whole-word ligature detection (`compute_cluster_spans`)**: detects when a single OpenType glyph covers multiple logical Urdu characters (standard in `Jameel Noori Nastaleeq Regular`).
