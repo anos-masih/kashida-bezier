@@ -728,6 +728,7 @@ pub fn apply_vector_kashida_with_config(
     // Microsoft/Blink nearest-to-word-end tie-breaking.
     let mut sacred_words: HashMap<usize, bool> = HashMap::new();
     let mut word_texts: HashMap<usize, String> = HashMap::new();
+    let mut word_texts_len: HashMap<usize, usize> = HashMap::new();
     let mut word_last_cluster: HashMap<usize, u32> = HashMap::new();
     for (&bp, &(ch, _, wid)) in &forms {
         if !is_word_break(ch) {
@@ -756,6 +757,8 @@ pub fn apply_vector_kashida_with_config(
             }
         }
         for (wid, w) in word_texts {
+            let base_len = w.chars().filter(|&c| !is_transparent_mark(c)).count();
+            word_texts_len.insert(wid, base_len);
             if is_sacred_word(&w) {
                 sacred_words.insert(wid, true);
             }
@@ -799,9 +802,23 @@ pub fn apply_vector_kashida_with_config(
         // For single-char glyphs, require eligible_chars.
         // For multi-char ligatures (Jameel Noori Nastaleeq Regular), NEVER use SeenCurve
         // (it would erase the other letters in the ligature!). Only allow safe CurvedCut.
-        // Explicit Nastaliq rule: Noon Ghunna (`ں`) is never stretched.
-        if !is_ligature && (ch == 'ں' || !config.eligible_chars.contains(&ch)) {
+        // Explicit Nastaliq rules (`v1.0.1`):
+        // - Noon Ghunna (`ں`) is never stretched.
+        // - Choti Yeh (`ی`/`ي`) is never stretched in Final or Isolated form.
+        if !is_ligature
+            && (ch == 'ں'
+                || (matches!(ch, 'ی' | 'ي')
+                    && matches!(form, JoiningForm::Final | JoiningForm::Isolated))
+                || !config.eligible_chars.contains(&ch))
+        {
             continue;
+        }
+        // Tuts+ calligraphy rule: avoid stretching 2-letter words (except Final `ے`/`ۓ`).
+        if !is_ligature {
+            let word_base_len = word_texts_len.get(&word_id).copied().unwrap_or(0);
+            if word_base_len <= 2 && !(matches!(ch, 'ے' | 'ۓ') && form == JoiningForm::Final) {
+                continue;
+            }
         }
         if is_ligature {
             if is_sacred_word(span_text) || span_text.contains('ے') || span_text.contains('ۓ') {

@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.0.1] - 2026-12-25
+### Fixed
+- **Exclude word-final/isolated `ی`/`ي` (Choti Yeh)**: alongside `ں` (Noon Ghunna), Choti Yeh is now strictly skipped in `Final` and `Isolated` forms (`کی`, `درستی`, `سچائی`, `آزمائشی`, `سبھی`).
+- **2-letter word guard (Tuts+ calligraphy rule)**: skips stretching 2-base-letter words unless the stretched glyph is word-final `ے`/`ۓ`.
+
 ## [1.0.0] - 2026-12-25
 ### Added (Line-Level Slack Justification & Nastaliq End-Letter Rules)
 - **`justify_line_vector_kashida(face, glyphs, infos, text, slack_units, config) -> (i32, usize)`**: Line-level slack-filling API built directly on top of `v0.9.4`. Instead of applying one uniform `strength` globally, probes natural vs unit Kashida advance gain and allocates `slack_units` proportionally across the line's eligible words (so lines flush cleanly without double word-spacing justification).

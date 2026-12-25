@@ -1,6 +1,6 @@
 [package]
 name = "kashida-bezier"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 authors = ["SafhaSaz Contributors"]
 description = "Pure-geometry vector Bezier Kashida elongation engine for Urdu, Arabic, and Persian TTF/OTF fonts (zero font patching, no proprietary fonts bundled)."
