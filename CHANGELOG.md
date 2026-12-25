@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.2] - 2026-12-25
+### Fixed
+- **Exclude `ے` / `ۓ` (Bari Yeh)** alongside `ں` and Final/Isolated `ی`/`ي`: stops `YehBarreeFin` overhang cuts from breaking `کے`, `ہے`, `جائے`, `پیسے`, `رہتے`, and `کرتے` in `Noto Nastaliq Urdu`.
+- **Protect 2-letter words unconditionally** (`کے`, `ہے`, `کی`, etc.).
+- **Protect `ص+م` / `ض+م` tight diagonal joins** (fixes vertical gap in `صمیم`).
+
 ## [1.0.1] - 2026-12-25
 ### Fixed
 - **Exclude word-final/isolated `ی`/`ي` (Choti Yeh)**: alongside `ں` (Noon Ghunna), Choti Yeh is now strictly skipped in `Final` and `Isolated` forms (`کی`, `درستی`, `سچائی`, `آزمائشی`, `سبھی`).

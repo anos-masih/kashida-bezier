@@ -17,7 +17,7 @@ pub const SEEN_CHARS: &[char] = &['س', 'ش'];
 /// Default sweeping-bowl letters eligible for curved vertical-cut stretching in
 /// `Final` or `Isolated` joining form.
 pub const FINAL_BOWL_CHARS: &[char] = &[
-    'ف', 'ب', 'پ', 'ت', 'ٹ', 'ث', 'ک', 'ك', 'گ', 'ے',
+    'ف', 'ب', 'پ', 'ت', 'ٹ', 'ث', 'ک', 'ك', 'گ',
 ];
 
 /// Broad medial letters eligible for lower-priority curved medial sweeps.
@@ -197,7 +197,7 @@ pub fn is_sacred_word(word: &str) -> bool {
 #[inline]
 pub fn is_forbidden_kashida_pair(ch: char, next_ch: Option<char>) -> bool {
     is_lam_alef_pair(ch, next_ch)
-        || matches!((ch, next_ch), ('ص' | 'ض', Some('و')) | ('م', Some('و' | 'ی')))
+        || matches!((ch, next_ch), ('ص' | 'ض', Some('و' | 'م')) | ('م', Some('و' | 'ی')))
 }
 
 /// Map each UTF-8 byte offset to the next non-transparent base character in the same word.
@@ -802,21 +802,21 @@ pub fn apply_vector_kashida_with_config(
         // For single-char glyphs, require eligible_chars.
         // For multi-char ligatures (Jameel Noori Nastaleeq Regular), NEVER use SeenCurve
         // (it would erase the other letters in the ligature!). Only allow safe CurvedCut.
-        // Explicit Nastaliq rules (`v1.0.1`):
-        // - Noon Ghunna (`ں`) is never stretched.
-        // - Choti Yeh (`ی`/`ي`) is never stretched in Final or Isolated form.
+        // Explicit Nastaliq rules (`v1.0.2`):
+        // - Noon Ghunna (`ں`), Bari Yeh (`ے`/`ۓ`), and Final/Isolated Choti Yeh (`ی`/`ي`)
+        //   are never stretched (keeps کے، ہے، رہتے، پیسے، کرتے، کی، میں unbroken).
         if !is_ligature
-            && (ch == 'ں'
+            && (matches!(ch, 'ں' | 'ے' | 'ۓ')
                 || (matches!(ch, 'ی' | 'ي')
                     && matches!(form, JoiningForm::Final | JoiningForm::Isolated))
                 || !config.eligible_chars.contains(&ch))
         {
             continue;
         }
-        // Tuts+ calligraphy rule: avoid stretching 2-letter words (except Final `ے`/`ۓ`).
+        // Tuts+ calligraphy rule: avoid stretching 2-letter words (`کے`, `ہے`, `کی`, etc.).
         if !is_ligature {
             let word_base_len = word_texts_len.get(&word_id).copied().unwrap_or(0);
-            if word_base_len <= 2 && !(matches!(ch, 'ے' | 'ۓ') && form == JoiningForm::Final) {
+            if word_base_len <= 2 {
                 continue;
             }
         }
