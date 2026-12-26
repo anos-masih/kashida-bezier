@@ -60,8 +60,8 @@ fn tangent_blended_bridge_stays_smooth_and_level() {
 
     let top_dip = 50.0 - top.eval(0.5).y;
     let bot_dip = 50.0 - bot.eval(0.5).y;
-    assert!(top_dip > 8.0 && top_dip < 40.0, "unexpected top dip: {top_dip}");
-    assert!(bot_dip > top_dip * 1.5 && bot_dip < 60.0, "unexpected bot dip: {bot_dip}");
+    assert!(top_dip > 12.0 && top_dip < 50.0, "unexpected top dip: {top_dip}");
+    assert!(bot_dip > top_dip * 3.0 && bot_dip < 140.0, "unexpected bot dip: {bot_dip}");
 }
 
 #[test]
@@ -106,4 +106,37 @@ fn flat_bowl_cut_avoids_inner_eye_and_caps_per_word() {
     let cut = find_best_cut(&[outer, inner_eye], 1000.0, &config).expect("safe cut");
     assert!(cut.cut_x < 750.0);
     assert_eq!(char_at_cluster("کوائف", 8), Some('ف'));
+}
+
+#[test]
+fn qat_proportions_and_classic_murakkabat() {
+    use kashida_bezier::qat::{is_classic_murakkab, seen_curve_dip, BA_BELLY_DIP_RATIO, NIB_ANGLE_DEG};
+    assert!((NIB_ANGLE_DEG - 85.0).abs() < 1e-6);
+    assert!((BA_BELLY_DIP_RATIO - (1.5 / 11.0)).abs() < 1e-6);
+    assert!(seen_curve_dip(800.0, 1000.0) > 35.0);
+    assert!(is_classic_murakkab('س', 'ت'));
+    assert!(is_classic_murakkab('ک', 'ف'));
+    assert!(!is_classic_murakkab('ش', 'خ'));
+}
+
+#[test]
+fn ibarat_seen_kashish_and_corpus_tables() {
+    use kashida_bezier::tables::{
+        bigram_corpus_bonus, is_invalid_seen_kashida_pair, is_tooth_letter,
+        seen_kashish_priority_adj, CORPUS_TOKEN_COUNT,
+    };
+    assert_eq!(CORPUS_TOKEN_COUNT, 57_551);
+    assert!(bigram_corpus_bonus('س', 'ا') > 4.0);
+    assert!(is_tooth_letter('ت'));
+    assert!(is_invalid_seen_kashida_pair('ش', Some('خ')));
+    assert!(!is_invalid_seen_kashida_pair('ش', Some('ی')));
+
+    // Both `س` and `ش` in word: prefer `ش` over `س`.
+    let sheen_adj = seen_kashish_priority_adj("شمس", 'ش', None, Some('م'));
+    let seen_adj = seen_kashish_priority_adj("شمس", 'س', Some('م'), None);
+    assert!(sheen_adj > seen_adj);
+
+    // Adjacent tooth letter boosts kashish priority (`سنتا`).
+    let tooth_adj = seen_kashish_priority_adj("سنتا", 'س', None, Some('ن'));
+    assert!(tooth_adj >= 10.0);
 }

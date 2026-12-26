@@ -1,5 +1,39 @@
 # Changelog
 
+## [2.0.0] - 2026-12-26
+### Added
+- **3-tier automatic Kashida waterfall (`justify_line_v2`, `FontCapabilityCache`)**: Runtime capability probing picks OpenType `jalt`/`swsh` alternates (Tier 1, e.g. Gulzar), font-native `U+0640` tatweel via `raqim-kashida` (Tier 2, e.g. Amiri / Noto Naskh Arabic), or calligraphic Bezier fallback (Tier 3, e.g. Beaconhouse Nastaliq / Mehr Nastaliq Web / Noto Nastaliq Urdu).
+- **Mixed BiDi line shaping (`unicode-bidi`)**: Keeps Latin text unstretched and digits in exact visual order on mixed Urdu/English lines.
+- **Portable test/example font paths**: `tests/v2_pipeline.rs` and `examples/diag.rs` read fonts via `KASHIDA_TEST_FONTS_DIR` / `GULZAR_FONT` / `BEACONHOUSE_FONT` or local `fonts/` directory with graceful skip when absent.
+- **HarfBuzz safe-insertion checks**: Rejects `.notdef` tofu glyphs and shrinking tatweel deltas before falling back to Tier 3 Bezier.
+
+## [1.2.0] - 2026-12-26
+### Changed
+- **Single-spine *qalam* sweep (`src/kashida.rs`, `build_kashida_curve`)**: Replaced dual arbitrary Bezier tube edges with one continuous cubic crescent centerline `P(t)` swept smoothly by a bell-shaped *qalam* width profile peaking at `~1.18x` normal stroke weight (zero swollen blobs, zero kinks, matching `نِشَست` flow).
+- **Whole-bowl C² sine-envelope bow (`src/geometry.rs`, `bow_contour_smooth`)**: Replaced abrupt local `cut_x` bridged dips with a clean flat bridge followed by one continuous C² downward bow across the entire bowl span `[min_x, max_x]`, eliminating vertical-cut elbows while keeping tall vertical stems untouched.
+
+## [1.1.1] - 2026-12-26
+### Fixed
+- Real downside *Qat* belly curve matching *Rehnuma-e-Khushnawisi* p. 3 (`نِشَست`):
+  - `src/geometry.rs` (`bridge_curved_span_tangent`): bumped sag from invisible `0.048` (capped `0.052`) to real `1.5/11 qat` ratio (`0.136`, capped `0.115 * upem`) with shallow top guide arc `(0.28, 0.22)` and deep downside belly `(1.52, 0.94)`.
+  - `src/qat.rs` (`seen_curve_dip`): raised from `0.052` (capped `0.064`) to `BA_BELLY_DIP_RATIO` (`0.136`, capped `0.115 * upem`).
+  - `src/kashida.rs` (`build_kashida_curve`): deeper downside crescent belly (`belly_extra = left_thick * 0.85`, bottom pull `1.48 / 0.90`, gentle top arc `0.34 / 0.22`).
+- Updated `tests/integration.rs` dip assertions to match calibrated *Qat* belly curvature.
+
+## [1.1.0] - 2026-12-25
+### Added
+- `src/qat.rs`: Traditional Urdu Nastaliq *Qat* (قط) calligraphic proportion constants (`NIB_ANGLE_DEG = 85.0`, `BA_BELLY_DIP_RATIO = 1.5/11.0`, `SEEN_DIAGONAL_QAT = 6.0`, `SEEN_SWEEP_QAT = 5.0`, `FEH_HEAD_CLEARANCE_QAT = 1.0`, `YEH_BARREE_QAT_TIERS = [7, 9, 11]`) and `CLASSIC_MURAKKABAT` lookup (`is_classic_murakkab`) grounded in *Rehnuma-e-Khushnawisi* (M. M. Sabri) and *Fan-e-Khushnawisi* (Nasrullah Mehr).
+- `src/tables.rs`: Real Urdu corpus bigram priority weights (`CORPUS_BIGRAM_BONUSES`, derived from 57,551 clean Urdu word tokens extracted from *Dilli Ki Aakhri Shama* and *Ibarat Kaisay Likhain*).
+- Authoritative `س`/`ش` *Kashish* vs. *Dandanah* disambiguation rules (*Ibarat Kaisay Likhain*, pp. 47–48; *Fan-e-Khushnawisi*, p. 27):
+  - Blocks invalid `شخ`/`سخ` kashish replacement (`is_invalid_seen_kashida_pair`).
+  - Prefers *kashish* on `ش` over `س` when both appear in the same word (`شمس`).
+  - Boosts *kashish* priority adjacent to tooth letters (`ب پ ت ٹ ث ن ی ئ`) to prevent tooth clutter (`سنتا`, `یاسین`, `نسبت`, `مسئلہ`, `پیسنا`, `تیس`).
+  - Boosts *kashish* differentiation on double `س`/`ش` words (`کشش`).
+- Two new unit tests in `tests/integration.rs` covering `qat` ratios and `tables` disambiguation rules.
+### Preserved
+- All `v1.0.2` safety guards (`ے`/`ۓ`, `ں`, Final/Isolated `ی`/`ي`, 2-letter words, `ص+م`/`ض+م`, `ص`/`ض`+`و`, `م`+`و`/`ی`, `لا`/`اللہ`, whole-word ligature detection, `is_stable_cut_run`).
+- `rustybuzz 0.20` explicit casts in `src/shaper.rs` and `r##"..."##` raw strings in `src/bin/preview.rs`.
+
 ## [1.0.2] - 2026-12-25
 ### Fixed
 - **Exclude `ے` / `ۓ` (Bari Yeh)** alongside `ں` and Final/Isolated `ی`/`ي`: stops `YehBarreeFin` overhang cuts from breaking `کے`, `ہے`, `جائے`, `پیسے`, `رہتے`, and `کرتے` in `Noto Nastaliq Urdu`.

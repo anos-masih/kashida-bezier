@@ -1,21 +1,55 @@
-//! # kashida-bezier (v1.0.0)
+//! # kashida-bezier (v2.0.0)
 //!
-//! Pure-geometry vector Bezier Kashida elongation engine for Urdu, Arabic, and
-//! Persian TTF/OTF fonts. Works directly on shaped glyph outlines at runtime —
-//! zero font patching and no proprietary fonts bundled.
+//! Hybrid Urdu, Nastaliq, Arabic, and Persian Kashida justification engine in pure Rust:
+//! 1. **OpenType `jalt` / `swsh` alternates** (per-word byte-range activation — e.g. **Gulzar**).
+//! 2. **Font-native `U+0640` (tatweel)** driven by `raqim-kashida` (`arabic-nastaliq` /
+//!    `arabic-naskh`) with safe-insertion verification (e.g. **Jameel Noori Kasheeda**, **Amiri**,
+//!    **Noto Naskh Arabic**).
+//! 3. **Calligraphic Bezier fallback** for fonts without native kashida (e.g. **Beaconhouse
+//!    Nastaliq**, **Noto Nastaliq Urdu**, **Mehr Nastaliq Web**, **Jameel Noori Nastaleeq**).
+//!
+//! Zero font patching, no proprietary fonts bundled, and built-in `unicode-bidi` support for
+//! mixed Urdu + English + numbers lines.
 
 pub mod geometry;
+pub mod justify;
 pub mod kashida;
+pub mod probe;
+pub mod qat;
 pub mod shaper;
+pub mod sites;
 pub mod svg_path;
+pub mod tables;
 
-pub use geometry::{bridge_curved_span, bridge_curved_span_tangent};
-pub use kashida::{
-    apply_vector_kashida_with_config, build_kashida_curve, justify_line_vector_kashida, compute_joining_forms, find_best_cut, has_right_overhang,
-    CutCandidate, JoiningForm, KashidaConfig, KashidaCurve, DEFAULT_ELIGIBLE_CHARS,
-    FINAL_BOWL_CHARS, MEDIAL_SWEEP_CHARS, SEEN_CHARS,
+pub use geometry::{
+    bridge_curved_span, bridge_curved_span_tangent, bridge_double_cubic,
+    bridge_double_cubic_asymmetric,
 };
-pub use shaper::shape_rtl;
+pub use justify::{
+    justify_line_v2, justify_line_with_face, AppliedStrategy, JustifyOptions, LineJustifyResult,
+};
+pub use kashida::{
+    apply_vector_kashida_with_config, build_kashida_curve, compute_joining_forms, find_best_cut,
+    has_right_overhang, justify_line_vector_kashida, CutCandidate, JoiningForm, KashidaConfig,
+    KashidaCurve, DEFAULT_ELIGIBLE_CHARS, FINAL_BOWL_CHARS, MEDIAL_SWEEP_CHARS, SEEN_CHARS,
+};
+pub use probe::{
+    probe_font_capability, probe_font_capability_from_bytes, probe_kashida_capable,
+    FontCapabilityCache, FontKashidaCapability, KashidaStrategy,
+};
+pub use qat::{is_classic_murakkab, qat_to_units, qat_unit, seen_curve_dip, NIB_ANGLE_DEG};
+pub use shaper::{
+    measure_bidi_advance, measure_rtl_advance, shape_bidi_line, shape_bidi_line_with_features,
+    shape_rtl, shape_rtl_with_features,
+};
+pub use sites::{
+    find_line_kashida_sites, insert_tatweels_at_offsets, split_word_spans, strip_bare_tatweels,
+    KashidaScriptStyle, KashidaSite, WordSpan,
+};
+pub use tables::{
+    bigram_corpus_bonus, is_invalid_seen_kashida_pair, is_tooth_letter, seen_kashish_priority_adj,
+    CORPUS_TOKEN_COUNT,
+};
 
 /// Shaped glyph path compatible with SafhaSaz's `src-tauri/src/shaper.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,15 +65,12 @@ pub struct GlyphPath {
     pub descender: i16,
 }
 
-/// Apply contextual calligraphic vector Kashida elongations (`v1.0.0`) directly
+/// Apply contextual calligraphic vector Kashida elongations directly
 /// to a slice of shaped [`GlyphPath`]s using [`KashidaConfig::default()`].
 ///
-/// - Replaces initial/medial `س`/`ش` teeth with one smooth tapered `kashida-e-seen` curve.
-/// - Stretches sweeping final/isolated bowls (`ف`, `ق`, `ب`, `پ`, `ت`, `ٹ`, `ث`, `ک`, `گ`, `ی`, `ے`)
-///   with shallow curved, tapered cubic Bezier spans instead of flat horizontal rods.
-/// - Keeps floating nuqta contours and separate zero-advance mark glyphs centered.
-/// - Caps stretches per word (`max_stretches_per_word = 1` by default) via priority scoring.
-/// - Returns the number of base glyphs stretched.
+/// Kept for full API compatibility with SafhaSaz v1.x. For full line-level
+/// justification (auto-selecting OpenType `jalt`, native `U+0640`, or synthetic
+/// Bezier fallback), prefer [`justify_line_v2`].
 pub fn apply_vector_kashida(
     face: &rustybuzz::Face,
     glyphs: &mut [GlyphPath],

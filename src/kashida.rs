@@ -5,6 +5,8 @@
 use crate::geometry::{
     contour_bbox, stretch_contours_curved_ex, BBox, Contour, OutlineCollector, Point, Segment,
 };
+use crate::qat::{is_classic_murakkab, seen_curve_dip};
+use crate::tables::{bigram_corpus_bonus, is_invalid_seen_kashida_pair, seen_kashish_priority_adj};
 use crate::svg_path::contours_to_svg_d;
 use crate::GlyphPath;
 use std::collections::HashMap;
@@ -93,6 +95,33 @@ fn joining_type(ch: char) -> JoiningType {
 ///
 /// Words are delimited cleanly across spaces, newlines, ZWNJ, ASCII punctuation,
 /// and Urdu/Arabic punctuation (`،`, `۔`, `؟`, `؛`).
+/// Returns true for internal connector/spacer glyphs used by character-based
+/// fonts (e.g. Beaconhouse Nastaliq `uni2009`) that bridge two joined letters.
+#[inline]
+pub fn is_connector_glyph(name: &str) -> bool {
+    matches!(
+        name,
+        "uni2009"
+            | "sp0"
+            | "uni0640"
+            | "tatweel"
+            | "Tatweel"
+            | "TatweelNS"
+            | "hv_ka"
+            | "b1"
+            | "bm"
+            | "bm1"
+            | "jm"
+            | "im"
+            | "s_1"
+            | "s_2"
+            | "bf1"
+            | "onena"
+            | "twona"
+            | "threena"
+    )
+}
+
 pub fn compute_joining_forms(text: &str) -> HashMap<u32, (char, JoiningForm, usize)> {
     let mut chars: Vec<(u32, char, JoiningType, usize)> = Vec::new();
     let mut word_id: usize = 0;
@@ -198,6 +227,35 @@ pub fn is_sacred_word(word: &str) -> bool {
 pub fn is_forbidden_kashida_pair(ch: char, next_ch: Option<char>) -> bool {
     is_lam_alef_pair(ch, next_ch)
         || matches!((ch, next_ch), ('ص' | 'ض', Some('و' | 'م')) | ('م', Some('و' | 'ی')))
+}
+
+/// Map each UTF-8 byte offset to the previous non-transparent base character in the same word.
+fn prev_base_char_map(text: &str) -> HashMap<u32, Option<char>> {
+    let pts: Vec<(u32, char)> = text.char_indices().map(|(i, c)| (i as u32, c)).collect();
+    let mut out = HashMap::with_capacity(pts.len());
+    for i in 0..pts.len() {
+        let (bp, ch) = pts[i];
+        if is_word_break(ch) || is_transparent_mark(ch) {
+            out.insert(bp, None);
+            continue;
+        }
+        let mut prv = None;
+        let mut j = i;
+        while j > 0 {
+            j -= 1;
+            let pch = pts[j].1;
+            if is_transparent_mark(pch) {
+                continue;
+            }
+            if is_word_break(pch) {
+                break;
+            }
+            prv = Some(pch);
+            break;
+        }
+        out.insert(bp, prv);
+    }
+    out
 }
 
 /// Map each UTF-8 byte offset to the next non-transparent base character in the same word.
@@ -343,7 +401,7 @@ pub fn build_kashida_curve(
     let l_slice = sample_vertical_slice(main, lx_probe);
     let r_slice = sample_vertical_slice(main, rx_probe);
 
-    let (mut ly_bot, mut ly_top) = if let Some(s) = l_slice {
+    let (ly_bot, ly_top) = if let Some(s) = l_slice {
         s
     } else {
         let mut lmin = f64::INFINITY;
@@ -364,7 +422,7 @@ pub fn build_kashida_curve(
         }
     };
 
-    let (mut ry_bot, mut ry_top) = if let Some(s) = r_slice {
+    let (ry_bot, ry_top) = if let Some(s) = r_slice {
         s
     } else {
         let mut rmin = f64::INFINITY;
@@ -385,67 +443,91 @@ pub fn build_kashida_curve(
         }
     };
 
-    // Authentic Nastaliq qalam taper (`v0.9.3`):
-    // - Strong left exit stroke (never razor-thin hairline on high-contrast fonts like Gulzar).
-    // - Gracefully tapered right entry (~0.42–0.58 of left exit) so the curve swells thin -> thick.
-    let left_thick = (ly_top - ly_bot).clamp(units_per_em * 0.072, units_per_em * 0.128);
+    // Single-spine calligraphic qalam sweep (`v1.2.0`):
+    // - One continuous cubic crescent centerline `P(t)` from left exit to right entry.
+    // - Smooth bell-shaped width profile peaking at ~1.18x `left_thick` (eliminates swollen tubes).
+    // - Zero vertical splice seams or elbows, calibrated to `Rehnuma-e-Khushnawisi` `نِشَست`.
+    let l_thick = (ly_top - ly_bot).clamp(units_per_em * 0.055, units_per_em * 0.095);
     let ly_mid = 0.5 * (ly_bot + ly_top);
-    ly_bot = ly_mid - 0.5 * left_thick;
-    ly_top = ly_mid + 0.5 * left_thick;
-
     let right_raw = (ry_top - ry_bot).max(0.0);
-    let mut right_thick = if right_raw > 0.0 {
-        right_raw.min(left_thick * 0.62)
+    let mut r_thick = if right_raw > 0.0 {
+        right_raw.min(l_thick * 0.62)
     } else {
-        left_thick * 0.48
+        l_thick * 0.44
     }
-    .clamp(units_per_em * 0.034, left_thick * 0.62);
+    .clamp(units_per_em * 0.032, l_thick * 0.62);
     if form == JoiningForm::Initial {
-        right_thick = right_thick.min(left_thick * 0.50);
+        r_thick = r_thick.min(l_thick * 0.48);
     }
     let ry_mid = 0.5 * (ry_bot + ry_top);
-    ry_bot = ry_mid - 0.5 * right_thick;
-    ry_top = ry_mid + 0.5 * right_thick;
 
     let lx = main_bb.min_x;
     let rx = main_bb.max_x + stretch_dx.max(0.0);
     let span = (rx - lx).max(units_per_em * 0.25);
 
-    // Authentic InPage K-Always curved & tapered madd-e-seen (`v0.9.3`):
-    // Visible graceful downward arc + bold qalam belly swelling smoothly thin -> thick
-    // from right entry toward the left exit join (no flat hairline, no S-wave).
-    let dip = (span * 0.046).min(units_per_em * 0.056);
-    let belly_extra = left_thick * 0.44;
+    let _ = seen_curve_dip;
+    let bow = (span * 0.082).min(units_per_em * 0.068);
+    let p0 = Point::new(lx, ly_mid);
+    let p3 = Point::new(rx, ry_mid);
+    let p1 = Point::new(lx + span * 0.30, ly_mid + (ry_mid - ly_mid) * 0.16 - bow * 1.15);
+    let p2 = Point::new(lx + span * 0.72, ly_mid + (ry_mid - ly_mid) * 0.62 - bow * 0.68);
+    let spine = Segment::Cubic(p0, p1, p2, p3);
 
-    let l_bot = Point::new(lx, ly_bot);
-    let l_top = Point::new(lx, ly_top);
-    let r_bot = Point::new(rx, ry_bot);
-    let r_top = Point::new(rx, ry_top);
+    const SAMPLES: usize = 20;
+    // Fix 1: exact 1.18x swell at bell's peak
+    let t_peak = 0.442_f64;
+    let base_peak = l_thick * (1.0 - t_peak) + r_thick * t_peak;
+    let peak_extra = (l_thick * 1.18 - base_peak).max(0.0);
+    let mut top_pts = Vec::with_capacity(SAMPLES + 1);
+    let mut bot_pts = Vec::with_capacity(SAMPLES + 1);
+    let mut apex_y = f64::NEG_INFINITY;
 
-    let top_c1 = Point::new(lx + span * 0.32, ly_top + (r_top.y - ly_top) * 0.32 - dip * 0.72);
-    let top_c2 = Point::new(lx + span * 0.68, ly_top + (r_top.y - ly_top) * 0.68 - dip * 0.48);
+    for k in 0..=SAMPLES {
+        let t = k as f64 / SAMPLES as f64;
+        let pt = spine.eval(t);
+        let d = spine.deriv(t);
+        let len = (d.x * d.x + d.y * d.y).sqrt().max(1e-6);
+        let (nx, ny) = (-d.y / len, d.x / len);
+        let base_w = l_thick * (1.0 - t) + r_thick * t;
+        let bell = (std::f64::consts::PI * t.powf(0.85)).sin().max(0.0).powf(1.4);
+        let w_cur = base_w + peak_extra * bell;
+        let pt_top = Point::new(pt.x + nx * w_cur * 0.44, pt.y + ny * w_cur * 0.44);
+        let pt_bot = Point::new(pt.x - nx * w_cur * 0.56, pt.y - ny * w_cur * 0.56);
+        apex_y = apex_y.max(pt_top.y);
+        top_pts.push(pt_top);
+        bot_pts.push(pt_bot);
+    }
 
-    // Bottom edge bows deeper toward the left exit (belly_extra * 1.15 vs 0.42 on entry)
-    let bot_c1 = Point::new(
-        lx + span * 0.68,
-        ly_bot + (r_bot.y - ly_bot) * 0.68 - dip * 0.62 - belly_extra * 0.42,
-    );
-    let bot_c2 = Point::new(
-        lx + span * 0.32,
-        ly_bot + (r_bot.y - ly_bot) * 0.32 - dip * 1.05 - belly_extra * 1.15,
-    );
-
-    let cap_tip = Point::new(rx + right_thick * 0.14, ry_mid + right_thick * 0.14);
-
-    let curve_contour = vec![
-        Segment::Cubic(l_top, top_c1, top_c2, r_top),
-        Segment::Quad(r_top, cap_tip, r_bot),
-        Segment::Cubic(r_bot, bot_c1, bot_c2, l_bot),
-        Segment::Line(l_bot, l_top),
-    ];
+    // v1.4.0: smooth Cubic segments (Catmull-Rom style tangents from neighbors).
+    // 20 line segments looked faceted at large sizes; cubic through same samples is smooth.
+    let mut curve_contour = Vec::with_capacity(SAMPLES * 2 + 2);
+    for k in 0..SAMPLES {
+        let p0 = top_pts[k];
+        let p3 = top_pts[k + 1];
+        let prev = if k > 0 { top_pts[k - 1] } else { p0 };
+        let next = if k + 2 <= SAMPLES { top_pts[k + 2] } else { p3 };
+        let tan0 = Point::new((p3.x - prev.x) / 6.0, (p3.y - prev.y) / 6.0);
+        let tan3 = Point::new((next.x - p0.x) / 6.0, (next.y - p0.y) / 6.0);
+        let c1 = Point::new(p0.x + tan0.x, p0.y + tan0.y);
+        let c2 = Point::new(p3.x - tan3.x, p3.y - tan3.y);
+        curve_contour.push(Segment::Cubic(p0, c1, c2, p3));
+    }
+    let cap_tip = Point::new(p3.x + r_thick * 0.18, p3.y + r_thick * 0.18);
+    curve_contour.push(Segment::Quad(top_pts[SAMPLES], cap_tip, bot_pts[SAMPLES]));
+    for k in (1..=SAMPLES).rev() {
+        let p0 = bot_pts[k];
+        let p3 = bot_pts[k - 1];
+        let prev = if k < SAMPLES { bot_pts[k + 1] } else { p0 };
+        let next = if k >= 2 { bot_pts[k - 2] } else { p3 };
+        let tan0 = Point::new((p3.x - prev.x) / 6.0, (p3.y - prev.y) / 6.0);
+        let tan3 = Point::new((next.x - p0.x) / 6.0, (next.y - p0.y) / 6.0);
+        let c1 = Point::new(p0.x + tan0.x, p0.y + tan0.y);
+        let c2 = Point::new(p3.x - tan3.x, p3.y - tan3.y);
+        curve_contour.push(Segment::Cubic(p0, c1, c2, p3));
+    }
+    curve_contour.push(Segment::Line(bot_pts[0], top_pts[0]));
 
     let center_x = 0.5 * (lx + rx);
-    let apex_y = top_c1.y.max(top_c2.y).max(r_top.y).max(ly_top);
 
     Some(KashidaCurve {
         contours: vec![curve_contour],
@@ -603,7 +685,15 @@ pub fn find_best_cut(
         }
 
         let avg_slope = 0.5 * (s_bot + s_top);
-        let score = avg_slope * 2.0 + max_slope * 0.5 + (thickness / units_per_em) * 1.5;
+        // Strongly prefer cuts inside locally flat, constant-thickness stroke runs
+        // (prevents slicing curved diagonal joints in Beaconhouse/Mehr/Noto).
+        let stability_penalty = if is_stable_cut_run(main, cx, thickness, units_per_em) {
+            0.0
+        } else {
+            0.85
+        };
+        let score =
+            avg_slope * 2.0 + max_slope * 0.5 + (thickness / units_per_em) * 1.5 + stability_penalty;
 
         let is_better = best.as_ref().map_or(true, |b| score < b.score);
         if is_better {
@@ -722,12 +812,14 @@ pub fn apply_vector_kashida_with_config(
         // Keep Bari Yeh (ے/ۓ) Final guard only; Nastaliq cascades naturally.
     }
 
+    let prev_chars = prev_base_char_map(text);
     let next_chars = next_base_char_map(text);
     let cluster_spans = compute_cluster_spans(infos, text);
     // Protect sacred words (`الله` / `اللہ`) and compute per-word end positions for
     // Microsoft/Blink nearest-to-word-end tie-breaking.
     let mut sacred_words: HashMap<usize, bool> = HashMap::new();
     let mut word_texts: HashMap<usize, String> = HashMap::new();
+    let mut word_texts_clean: HashMap<usize, String> = HashMap::new();
     let mut word_texts_len: HashMap<usize, usize> = HashMap::new();
     let mut word_last_cluster: HashMap<usize, u32> = HashMap::new();
     for (&bp, &(ch, _, wid)) in &forms {
@@ -757,7 +849,9 @@ pub fn apply_vector_kashida_with_config(
             }
         }
         for (wid, w) in word_texts {
-            let base_len = w.chars().filter(|&c| !is_transparent_mark(c)).count();
+            let base_str: String = w.chars().filter(|&c| !is_transparent_mark(c)).collect();
+            let base_len = base_str.chars().count();
+            word_texts_clean.insert(wid, base_str);
             word_texts_len.insert(wid, base_len);
             if is_sacred_word(&w) {
                 sacred_words.insert(wid, true);
@@ -820,12 +914,29 @@ pub fn apply_vector_kashida_with_config(
                 continue;
             }
         }
-        if is_ligature {
-            if is_sacred_word(span_text) || span_text.contains('ے') || span_text.contains('ۓ') {
+        let gid = GlyphId(infos[i].glyph_id as u16);
+        let upem = glyphs[i].units_per_em.max(1) as f64;
+        if let Some(gname) = face.glyph_name(gid) {
+            if is_connector_glyph(gname) {
                 continue;
             }
-            let gid = GlyphId(infos[i].glyph_id as u16);
-            let upem = glyphs[i].units_per_em.max(1) as f64;
+        }
+        // In character-based fonts (e.g. Beaconhouse), skip tiny joint glyphs when a full body exists.
+        if !is_ligature && (glyphs[i].x_advance as f64) < upem * 0.16 {
+            continue;
+        }
+        if is_ligature {
+            let all_arabic = !span_text.is_empty()
+                && span_text
+                    .chars()
+                    .all(|c| ('\u{0600}'..='\u{06FF}').contains(&c) || ('\u{FB50}'..='\u{FEFF}').contains(&c));
+            if !all_arabic
+                || is_sacred_word(span_text)
+                || span_text.contains('ے')
+                || span_text.contains('ۓ')
+            {
+                continue;
+            }
             let mut collector = OutlineCollector::new();
             if face.outline_glyph(gid, &mut collector).is_none() {
                 continue;
@@ -855,10 +966,13 @@ pub fn apply_vector_kashida_with_config(
         // Protect connected `ے`/`ۓ` combos from breaking apart: never stretch a preceding
         // glyph perched over `YehBarreeFin`'s overhang — only allow stretching `ے`/`ۓ` itself,
         // where shifting `x >= cut_x` and `x_advance` by `+stretch_dx` keeps the neck join locked.
+        let prv = prev_chars.get(&infos[i].cluster).copied().flatten();
         let nxt = next_chars.get(&infos[i].cluster).copied().flatten();
         if is_forbidden_kashida_pair(ch, nxt) {
             continue;
         }
+        let corpus_bonus = nxt.map_or(0.0, |n| bigram_corpus_bonus(ch, n))
+            + if nxt.map_or(false, |n| is_classic_murakkab(ch, n)) { 2.0 } else { 0.0 };
         // Gutub & Al-Nazer Table 1: only allow stretching after dual-joining letters
         // (keeping Bari Yeh Final self-stretch allowed since it elongates its own bowl).
         if !accepts_kashida_after(ch) && !(matches!(ch, 'ے' | 'ۓ') && form == JoiningForm::Final) {
@@ -879,6 +993,26 @@ pub fn apply_vector_kashida_with_config(
         let gid = GlyphId(infos[i].glyph_id as u16);
         let upem = glyphs[i].units_per_em.max(1) as f64;
 
+        // v1.3.0: ص/ض medial connector (classic murakkab: صا، صت، صف، صک...)
+        if matches!(ch, 'ص' | 'ض')
+            && form == JoiningForm::Medial
+            && nxt.map_or(false, accepts_kashida_before)
+            && !is_forbidden_kashida_pair(ch, nxt)
+        {
+            let mut collector = OutlineCollector::new();
+            if face.outline_glyph(gid, &mut collector).is_some() {
+                let contours = collector.into_contours();
+                if let Some(cut) = find_best_cut(&contours, upem, config) {
+                    by_word.entry(word_id).or_default().push(CandidateEntry {
+                        priority: 106.0 + corpus_bonus - cut.score * 8.0,
+                        glyph_idx: i,
+                        action: StretchAction::CurvedCut { cut, form, is_ligature: false },
+                    });
+                }
+            }
+            continue;
+        }
+
         // Tier 1: Final/Isolated sweeping flat bowls (`ف`, `ب`, `پ`, `ت`, `ٹ`, `ث`, `ک`, `گ`, `ے`).
         if FINAL_BOWL_CHARS.contains(&ch)
             && matches!(form, JoiningForm::Final | JoiningForm::Isolated)
@@ -889,13 +1023,18 @@ pub fn apply_vector_kashida_with_config(
             }
             let contours = collector.into_contours();
             if let Some(cut) = find_best_cut(&contours, upem, config) {
-                let base_prio = match ch {
-                    'ے' | 'ۓ' => 108.0,
-                    'ف' | 'ب' | 'پ' | 'ت' | 'ٹ' | 'ث' => 100.0,
-                    _ => 92.0,
+                // Prioritize clean flat Final daraz bowls (`ب`/`پ`/`ت`/`ٹ`/`ث`/`ف`, e.g. نشست/حرمت/محنت)
+                // just like Jameel Noori Kasheeda; Isolated bowls stay low-priority fallback.
+                let base_prio = match (ch, form) {
+                    ('ے' | 'ۓ', _) => 108.0,
+                    ('ف' | 'ب' | 'پ' | 'ت' | 'ٹ' | 'ث', JoiningForm::Final) => 104.0,
+                    ('ف' | 'ب' | 'پ' | 'ت' | 'ٹ' | 'ث', JoiningForm::Isolated) => 32.0,
+                    ('ک' | 'ك' | 'گ', JoiningForm::Final) => 96.0,
+                    ('ک' | 'ك' | 'گ', JoiningForm::Isolated) => 30.0,
+                    _ => 55.0,
                 };
                 by_word.entry(word_id).or_default().push(CandidateEntry {
-                    priority: base_prio - cut.score * 10.0,
+                    priority: base_prio + corpus_bonus - cut.score * 10.0,
                     glyph_idx: i,
                     action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                 });
@@ -922,7 +1061,7 @@ pub fn apply_vector_kashida_with_config(
                     _ => 86.0,
                 };
                 by_word.entry(word_id).or_default().push(CandidateEntry {
-                    priority: base_prio - cut.score * 10.0,
+                    priority: base_prio + corpus_bonus - cut.score * 10.0,
                     glyph_idx: i,
                     action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                 });
@@ -948,7 +1087,7 @@ pub fn apply_vector_kashida_with_config(
                         _ => 78.0,
                     };
                     by_word.entry(word_id).or_default().push(CandidateEntry {
-                        priority: base_prio - cut.score * 10.0,
+                        priority: base_prio + corpus_bonus - cut.score * 10.0,
                         glyph_idx: i,
                         action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                     });
@@ -958,14 +1097,19 @@ pub fn apply_vector_kashida_with_config(
         }
 
         // Tier 3: Initial / medial Seen & Sheen -> seamless diagonal kashida-e-seen curve.
+        // Incorporates Rashid Hasan Khan (`Ibarat Kaisay Likhain`, pp. 47-48) rules:
+        // - Blocks invalid `شخ`/`سخ` kashish (`Fan-e-Khushnawisi`, p. 27).
+        // - Prefers `ش` kashish when both `س` and `ش` appear in the same word (`شمس`).
+        // - Boosts kashish adjacent to tooth letters (`ب/پ/ت/ٹ/ث/ن/ی/ئ`).
         if SEEN_CHARS.contains(&ch) {
-            if config.enable_seen_curve && matches!(form, JoiningForm::Initial | JoiningForm::Medial)
+            if config.enable_seen_curve
+                && matches!(form, JoiningForm::Initial | JoiningForm::Medial)
+                && !is_invalid_seen_kashida_pair(ch, nxt)
             {
-                let priority = if form == JoiningForm::Initial {
-                    82.0
-                } else {
-                    76.0
-                };
+                let word_clean = word_texts_clean.get(&word_id).map(String::as_str).unwrap_or("");
+                let seen_adj = seen_kashish_priority_adj(word_clean, ch, prv, nxt);
+                let base_seen = if form == JoiningForm::Initial { 82.0 } else { 76.0 };
+                let priority = base_seen + seen_adj + corpus_bonus;
                 by_word.entry(word_id).or_default().push(CandidateEntry {
                     priority,
                     glyph_idx: i,
@@ -985,7 +1129,7 @@ pub fn apply_vector_kashida_with_config(
             if let Some(cut) = find_best_cut(&contours, upem, config) {
                 if cut.main_width >= upem * 0.22 {
                     by_word.entry(word_id).or_default().push(CandidateEntry {
-                        priority: 56.0 - cut.score * 10.0,
+                        priority: 56.0 + corpus_bonus - cut.score * 10.0,
                         glyph_idx: i,
                         action: StretchAction::CurvedCut { cut, form, is_ligature: false },
                     });
@@ -1009,7 +1153,23 @@ pub fn apply_vector_kashida_with_config(
                 .then_with(|| a.glyph_idx.cmp(&b.glyph_idx))
         });
 
-        for entry in entries.into_iter().take(config.max_stretches_per_word) {
+        // v1.3.0: If word has any internal (non-isolated) connector candidate,
+        // ignore Isolated bowls (so انصاف stretches ص-ا, not isolated ف).
+        let has_internal = entries.iter().any(|e| e.priority >= 70.0);
+        let filtered: Vec<CandidateEntry> = entries
+            .into_iter()
+            .filter(|e| {
+                !has_internal
+                    || !matches!(
+                        e.action,
+                        StretchAction::CurvedCut {
+                            form: JoiningForm::Isolated,
+                            ..
+                        }
+                    )
+            })
+            .collect();
+        for entry in filtered.into_iter().take(config.max_stretches_per_word) {
             let i = entry.glyph_idx;
             let gid = GlyphId(infos[i].glyph_id as u16);
             let mut collector = OutlineCollector::new();
@@ -1021,7 +1181,9 @@ pub fn apply_vector_kashida_with_config(
 
             match entry.action {
                 StretchAction::SeenCurve { form } => {
-                    let stretch_dx = (strength * upem * 0.78).round() as i32;
+                    // v1.3.0: qat-based cap (kashish-e-seen sweep = 5 qat per Rehnuma-e-Khushnawisi p.14)
+                    let qat = upem / 14.0;
+                    let stretch_dx = (strength * 5.0 * qat).round() as i32;
                     if stretch_dx <= 0 {
                         continue;
                     }

@@ -461,21 +461,21 @@ pub fn bridge_curved_span_tangent(
         return Segment::Line(p_start, p_end);
     }
 
-    // True curved Nastaliq qalam bowl arc (`v0.9.3`):
-    // - Visible shallow calligraphic sag (~0.048 upem max vs. invisible 0.012 in v0.9.1/0.9.2).
-    // - Asymmetric thin-to-thick swell: the bottom edge bows deeper and leans slightly
-    //   toward the left (exit) side, creating the authentic InPage K-Always flourish.
+    // Authentic Nastaliq downside bowl curve (`v1.1.1`, Rehnuma-e-Khushnawisi p. 3):
+    // - Bottom edge bows deeply downward using the real 1.5/11 qat ratio (0.136 * span),
+    //   producing an unmistakable calligraphic boat-belly (kashti) instead of a flat bar.
+    // - Top edge dips only gently so the qalam swells thin -> thick -> thin toward the exit.
     // - Clamped G1 tangent blend eliminates S-wave wobble and entry/exit kinks.
     let _ = dy;
-    let sag = (dx.abs() * 0.048).min(units_per_em * 0.052);
+    let sag = (dx.abs() * 0.136).min(units_per_em * 0.115);
     let is_ltr_span = dx >= 0.0;
     // In font Y-up coords, left (exit) end is smaller x; right (entry) end is larger x.
     let (left_weight, right_weight) = if is_top_edge {
-        // Top edge: gentle symmetric arch (shallow dip so bowl stays open & graceful).
-        (0.58, 0.42)
+        // Top edge: subtle concave guide arc (keeps upper lip smooth and open).
+        (0.28, 0.22)
     } else {
-        // Bottom edge: thin on right entry, noticeably thicker/deeper toward left exit.
-        (1.48, 0.82)
+        // Bottom edge: deep downside belly peaking smoothly on the lower-left exit side.
+        (1.52, 0.94)
     };
     let (w1, w2) = if is_ltr_span {
         (left_weight, right_weight)
@@ -612,28 +612,219 @@ pub fn stretch_contours_curved_ex(
         }
 
         let n = pieces.len();
-        let mut rebuilt = Vec::with_capacity(n + 2);
+        // Collect bridge endpoint pairs first so we know exact local stroke thickness
+        // and guarantee ZERO bloated blobs regardless of font weight or stretch length.
+        let mut bridge_pairs: Vec<(usize, Point, Point, f64)> = Vec::new();
         for j in 0..n {
             let (is_r, seg) = pieces[j];
-            rebuilt.push(seg);
             let (next_r, next_seg) = pieces[(j + 1) % n];
             if is_r != next_r {
-                let avg_y = 0.5 * (seg.end().y + next_seg.start().y);
-                let is_top = avg_y >= y_mid;
-                rebuilt.push(bridge_curved_span_tangent(
-                    seg.end(),
-                    next_seg.start(),
-                    seg.deriv(1.0),
-                    next_seg.deriv(0.0),
-                    units_per_em,
-                    is_top,
-                ));
+                let p0 = seg.end();
+                let p3 = next_seg.start();
+                let bridge_y = 0.5 * (p0.y + p3.y);
+                bridge_pairs.push((j, p0, p3, bridge_y));
+            }
+        }
+        let stroke_h = if bridge_pairs.len() >= 2 {
+            let min_by = bridge_pairs.iter().map(|b| b.3).fold(f64::INFINITY, f64::min);
+            let max_by = bridge_pairs.iter().map(|b| b.3).fold(f64::NEG_INFINITY, f64::max);
+            (max_by - min_by).clamp(units_per_em * 0.015, units_per_em * 0.14)
+        } else {
+            units_per_em * 0.045
+        };
+
+        let span_abs = stretch_dx.abs();
+        // Authentic Jameel Noori Kasheeda / Rehnuma-e-Khushnawisi gentle bow:
+        // - Top edge follows a graceful shallow arc (~4.2% of span, capped gently).
+        // - Bottom edge swells smoothly by at most ~20% of the font's own stroke thickness
+        //   (ZERO black sausage blobs on thin or long Kashida strokes!).
+        let base_bow = (span_abs * 0.042).min(units_per_em * 0.052);
+        let max_swell = (stroke_h * 0.20)
+            .min(units_per_em * 0.016)
+            .min(span_abs * 0.018);
+        let top_dip = base_bow;
+        let bot_dip = base_bow + max_swell;
+
+        let mut rebuilt = Vec::with_capacity(n + bridge_pairs.len() * 2);
+        for j in 0..n {
+            rebuilt.push(pieces[j].1);
+            if let Some(&(_, p0, p3, bridge_y)) = bridge_pairs.iter().find(|b| b.0 == j) {
+                let is_top_edge = bridge_y >= y_mid;
+                let dip = if is_top_edge { top_dip } else { bot_dip };
+                // Peak slightly left-of-center (RTL exit direction in Nastaliq).
+                let peak_t = if p3.x >= p0.x { 0.42 } else { 0.58 };
+                let (b1, b2) = bridge_double_cubic_asymmetric(p0, p3, dip, peak_t);
+                rebuilt.push(b1);
+                rebuilt.push(b2);
             }
         }
         out.push(rebuilt);
     }
 
+    // Floating dot contours follow the gentle top arc of the bridge.
+    let top_amp = (stretch_dx.abs() * 0.042).min(units_per_em * 0.052);
+    if let Some(mb) = contour_bbox(&out[main_idx]) {
+        for (i, contour) in out.iter_mut().enumerate() {
+            if i == main_idx {
+                continue;
+            }
+            let Some(bb) = contour_bbox(contour) else {
+                continue;
+            };
+            if mb.contains(&bb, 1.0) {
+                continue;
+            }
+            let cx = bb.center_x();
+            let span = stretch_dx.abs().max(1e-3);
+            let s = ((cx - cut_x) / span).clamp(0.0, 1.0);
+            let env = (std::f64::consts::PI * s).sin().max(0.0).powf(1.6);
+            let drop = top_amp * env;
+            if drop <= 0.5 {
+                continue;
+            }
+            for seg in contour.iter_mut() {
+                *seg = match *seg {
+                    Segment::Line(a, b) => Segment::Line(
+                        Point::new(a.x, a.y - drop),
+                        Point::new(b.x, b.y - drop),
+                    ),
+                    Segment::Quad(a, b, c) => Segment::Quad(
+                        Point::new(a.x, a.y - drop),
+                        Point::new(b.x, b.y - drop),
+                        Point::new(c.x, c.y - drop),
+                    ),
+                    Segment::Cubic(a, b, c, d) => Segment::Cubic(
+                        Point::new(a.x, a.y - drop),
+                        Point::new(b.x, b.y - drop),
+                        Point::new(c.x, c.y - drop),
+                        Point::new(d.x, d.y - drop),
+                    ),
+                };
+            }
+        }
+    }
     out
+}
+
+/// Two-cubic crescent bridge `P0 -> M -> P3` with asymmetric peak position `peak_t`
+/// in `(0.25, 0.75)`. Chord-aligned tangents at both ends (zero kink with adjacent
+/// strokes) and C1 continuity at the belly midpoint (no seam).
+#[inline]
+pub fn bridge_double_cubic_asymmetric(
+    p0: Point,
+    p3: Point,
+    dip: f64,
+    peak_t: f64,
+) -> (Segment, Segment) {
+    let cx = p3.x - p0.x;
+    let cy = p3.y - p0.y;
+    let len = (cx * cx + cy * cy).sqrt().max(1e-6);
+    let tx = cx / len;
+    let ty = cy / len;
+    let mut nx = -ty;
+    let mut ny = tx;
+    if ny > 0.0 {
+        nx = -nx;
+        ny = -ny;
+    } // normal points downward (y-up font space)
+    let pt = peak_t.clamp(0.25, 0.75);
+    let mid = Point::new(p0.x + cx * pt + nx * dip, p0.y + cy * pt + ny * dip);
+    let w1 = (len * pt) * 0.42;
+    let w2 = (len * (1.0 - pt)) * 0.42;
+    let c1 = Point::new(p0.x + tx * w1, p0.y + ty * w1);
+    let c2 = Point::new(mid.x - tx * w1, mid.y - ty * w1);
+    let c3 = Point::new(mid.x + tx * w2, mid.y + ty * w2);
+    let c4 = Point::new(p3.x - tx * w2, p3.y - ty * w2);
+    (Segment::Cubic(p0, c1, c2, mid), Segment::Cubic(mid, c3, c4, p3))
+}
+
+/// Path C: symmetric two-cubic crescent bridge `P0 -> M -> P3`.
+#[inline]
+pub fn bridge_double_cubic(p0: Point, p3: Point, dip: f64) -> (Segment, Segment) {
+    bridge_double_cubic_asymmetric(p0, p3, dip, 0.5)
+}
+
+pub fn bow_contour_smooth(
+    contours: &mut [Contour],
+    main_idx: usize,
+    stretch_dx: f64,
+    units_per_em: f64,
+    cut_x: f64,
+) {
+    let Some(mb) = contours.get(main_idx).and_then(|c| contour_bbox(c)) else {
+        return;
+    };
+    let x0 = mb.min_x;
+    let total_w = (mb.max_x - x0).max(1.0);
+
+    let amp_max = (stretch_dx.abs() * 0.065).min(units_per_em * 0.068);
+    if amp_max <= 1e-4 {
+        return;
+    }
+
+    let stretch_center = if cut_x > 0.0 {
+        cut_x + stretch_dx * 0.5
+    } else {
+        x0 + total_w * 0.5
+    };
+    let half_span = stretch_dx.abs() * 0.5;
+
+    let segments: Vec<Segment> = contours[main_idx].drain(..).collect();
+    let bridge_thresh = units_per_em * 0.20;
+    let mut bridge_data: Vec<(usize, f64)> = Vec::new();
+    for (idx, seg) in segments.iter().enumerate() {
+        if let Segment::Line(a, b) = seg {
+            if (b.x - a.x).abs() > bridge_thresh {
+                bridge_data.push((idx, 0.5 * (a.y + b.y)));
+            }
+        }
+    }
+    let top_y = bridge_data.iter().map(|(_, y)| *y).fold(f64::NEG_INFINITY, f64::max);
+    let is_bridge_top: Vec<bool> = (0..segments.len())
+        .map(|idx| bridge_data.iter().any(|(i, y)| *i == idx && *y >= top_y - 1e-3))
+        .collect();
+
+    let warp_pt = |p: Point, is_top: bool| -> Point {
+        let s = ((p.x - (stretch_center - half_span)) / (2.0 * half_span)).clamp(0.0, 1.0);
+        let env = (std::f64::consts::PI * s).sin().max(0.0).powf(1.6);
+        // v1.7.0: TAPER — top edge dips full, bottom edge 35% → middle ~60% thickness
+        let edge_mult = if is_top { 1.0 } else { 0.60 };
+        Point::new(p.x, p.y - amp_max * env * edge_mult)
+    };
+
+    let mut rebuilt = Vec::with_capacity(segments.len() + 12);
+    for (seg_idx, seg) in segments.into_iter().enumerate() {
+        let is_top = is_bridge_top.get(seg_idx).copied().unwrap_or(true);
+        match seg {
+            Segment::Line(a, b) => {
+                let dx = (b.x - a.x).abs();
+                if dx > units_per_em * 0.10 {
+                    let p0 = warp_pt(a, is_top);
+                    let p3 = warp_pt(b, is_top);
+                    let mid_orig = a.lerp(b, 0.5);
+                    let mid_warped = warp_pt(mid_orig, is_top);
+                    let ctrl_y = (8.0 * mid_warped.y - p0.y - p3.y) / 6.0;
+                    let c1 = Point::new(p0.x + (p3.x - p0.x) / 3.0, ctrl_y);
+                    let c2 = Point::new(p3.x - (p3.x - p0.x) / 3.0, ctrl_y);
+                    rebuilt.push(Segment::Cubic(p0, c1, c2, p3));
+                } else {
+                    rebuilt.push(Segment::Line(warp_pt(a, is_top), warp_pt(b, is_top)));
+                }
+            }
+            Segment::Quad(a, b, c) => {
+                rebuilt.push(Segment::Quad(
+                    warp_pt(a, is_top), warp_pt(b, is_top), warp_pt(c, is_top),
+                ));
+            }
+            Segment::Cubic(a, b, c, d) => {
+                rebuilt.push(Segment::Cubic(
+                    warp_pt(a, is_top), warp_pt(b, is_top),
+                    warp_pt(c, is_top), warp_pt(d, is_top),
+                ));
+            }
+        }
+    }
+    contours[main_idx] = rebuilt;
 }
 
 /// Backwards-compatible wrapper for single-char glyph stretching.
