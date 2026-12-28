@@ -10,7 +10,10 @@
 //!   boost *kashish* next to tooth letters (`سنتا`, `نسبت`, `یاسین`), and distinguish
 //!   repeated `س`/`ش` (`کشش`).
 
-use crate::kashida::{is_forbidden_kashida_pair, is_sacred_word, is_transparent_mark, is_word_break};
+use crate::kashida::{
+    accepts_kashida_after, accepts_kashida_before, is_forbidden_kashida_pair, is_sacred_word,
+    is_transparent_mark, is_word_break,
+};
 use crate::tables::{bigram_corpus_bonus, is_invalid_seen_kashida_pair, seen_kashish_priority_adj};
 use raqim_kashida::{builtin_pattern_set, find_kashida_points};
 
@@ -163,8 +166,11 @@ pub fn find_line_kashida_sites(text: &str, style: KashidaScriptStyle) -> Vec<Kas
             let prev_ch = g_idx.checked_sub(1).and_then(|k| ranges.get(k)).map(|r| r.2);
             let next_ch = ranges.get(g_idx + 1).map(|r| r.2);
 
-            // Never insert after an existing tatweel or before/after forbidden pairs.
+            // Never insert after an existing tatweel, across non-joining letters, or before/after forbidden pairs.
             if ch == '\u{0640}' || next_ch == Some('\u{0640}') {
+                continue;
+            }
+            if !accepts_kashida_after(ch) || !next_ch.map_or(false, accepts_kashida_before) {
                 continue;
             }
             if is_forbidden_kashida_pair(ch, next_ch) {

@@ -3,7 +3,8 @@
 //! splitting, and per-word priority capping (`v0.9.1`).
 
 use crate::geometry::{
-    contour_bbox, stretch_contours_curved_ex, BBox, Contour, OutlineCollector, Point, Segment,
+    bridge_single_cubic_crescent, contour_bbox, stretch_contours_curved_ex, BBox, Contour,
+    OutlineCollector, Point, Segment,
 };
 use crate::qat::{is_classic_murakkab, seen_curve_dip};
 use crate::tables::{bigram_corpus_bonus, is_invalid_seen_kashida_pair, seen_kashish_priority_adj};
@@ -85,8 +86,8 @@ fn joining_type(ch: char) -> JoiningType {
         'آ' | 'أ' | 'ؤ' | 'إ' | 'ا' | 'ة' | 'د' | 'ذ' | 'ر' | 'ژ' | 'ز' | 'ڈ' | 'ڑ' | 'و' | 'ے'
         | 'ۓ' | 'ۂ' | 'ۃ' => JoiningType::Right,
         'ب' | 'پ' | 'ت' | 'ٹ' | 'ث' | 'ج' | 'چ' | 'ح' | 'خ' | 'س' | 'ش' | 'ص' | 'ض' | 'ط' | 'ظ'
-        | 'ع' | 'غ' | 'ف' | 'ق' | 'ک' | 'ك' | 'گ' | 'ل' | 'م' | 'ن' | 'ں' | 'ھ' | 'ہ' | 'ی' | 'ئ'
-        | 'ي' => JoiningType::Dual,
+        | 'ع' | 'غ' | 'ف' | 'ق' | 'ک' | 'ك' | 'گ' | 'ل' | 'م' | 'ن' | 'ں' | 'ھ' | 'ہ' | 'ه' | 'ی'
+        | 'ئ' | 'ي' | 'ى' => JoiningType::Dual,
         _ => JoiningType::NonJoining,
     }
 }
@@ -396,8 +397,8 @@ pub fn build_kashida_curve(
     let main = &contours[main_idx];
     let w = main_bb.width();
 
-    let lx_probe = main_bb.min_x + (w * 0.04).clamp(14.0, 34.0);
-    let rx_probe = main_bb.max_x - (w * 0.05).clamp(16.0, 40.0);
+    let lx_probe = main_bb.min_x + (w * 0.05).clamp(units_per_em * 0.012, units_per_em * 0.035);
+    let rx_probe = main_bb.max_x - (w * 0.06).clamp(units_per_em * 0.015, units_per_em * 0.045);
     let l_slice = sample_vertical_slice(main, lx_probe);
     let r_slice = sample_vertical_slice(main, rx_probe);
 
@@ -406,7 +407,7 @@ pub fn build_kashida_curve(
     } else {
         let mut lmin = f64::INFINITY;
         let mut lmax = f64::NEG_INFINITY;
-        let band = (units_per_em * 0.042).max(24.0);
+        let band = (units_per_em * 0.042).max(units_per_em * 0.02);
         for seg in main {
             for p in [seg.start(), seg.end()] {
                 if p.x <= main_bb.min_x + band {
@@ -418,7 +419,7 @@ pub fn build_kashida_curve(
         if lmin <= lmax {
             (lmin, lmax)
         } else {
-            (main_bb.min_y, main_bb.min_y + units_per_em * 0.085)
+            (main_bb.min_y, main_bb.min_y + units_per_em * 0.065)
         }
     };
 
@@ -427,7 +428,7 @@ pub fn build_kashida_curve(
     } else {
         let mut rmin = f64::INFINITY;
         let mut rmax = f64::NEG_INFINITY;
-        let band = (units_per_em * 0.042).max(24.0);
+        let band = (units_per_em * 0.042).max(units_per_em * 0.02);
         for seg in main {
             for p in [seg.start(), seg.end()] {
                 if p.x >= main_bb.max_x - band {
@@ -439,94 +440,128 @@ pub fn build_kashida_curve(
         if rmin <= rmax {
             (rmin, rmax)
         } else {
-            (main_bb.max_y - units_per_em * 0.12, main_bb.max_y)
+            (main_bb.max_y - units_per_em * 0.10, main_bb.max_y)
         }
     };
 
-    // Single-spine calligraphic qalam sweep (`v1.2.0`):
-    // - One continuous cubic crescent centerline `P(t)` from left exit to right entry.
-    // - Smooth bell-shaped width profile peaking at ~1.18x `left_thick` (eliminates swollen tubes).
-    // - Zero vertical splice seams or elbows, calibrated to `Rehnuma-e-Khushnawisi` `نِشَست`.
-    let l_thick = (ly_top - ly_bot).clamp(units_per_em * 0.055, units_per_em * 0.095);
+    // Match the font's real stroke weight instead of forcing a chunky floor that
+    // creates stepped ledges on fine-nib Nastaliq fonts.
+    let l_thick = (ly_top - ly_bot).clamp(units_per_em * 0.028, units_per_em * 0.092);
     let ly_mid = 0.5 * (ly_bot + ly_top);
     let right_raw = (ry_top - ry_bot).max(0.0);
-    let mut r_thick = if right_raw > 0.0 {
-        right_raw.min(l_thick * 0.62)
+    let r_cap = if form == JoiningForm::Initial {
+        l_thick * 0.50
     } else {
-        l_thick * 0.44
+        l_thick * 0.90
+    };
+    let r_thick = if right_raw > 0.0 {
+        right_raw.min(r_cap)
+    } else {
+        l_thick * 0.42
     }
-    .clamp(units_per_em * 0.032, l_thick * 0.62);
-    if form == JoiningForm::Initial {
-        r_thick = r_thick.min(l_thick * 0.48);
-    }
-    let ry_mid = 0.5 * (ry_bot + ry_top);
+    .clamp(units_per_em * 0.022, r_cap.max(units_per_em * 0.022));
+
+    // If rx_probe clipped a tall vertical tooth, anchor near the base entry stroke.
+    let ry_mid = if right_raw > l_thick * 1.45 {
+        ry_bot + l_thick * 0.45
+    } else {
+        0.5 * (ry_bot + ry_top)
+    };
 
     let lx = main_bb.min_x;
     let rx = main_bb.max_x + stretch_dx.max(0.0);
     let span = (rx - lx).max(units_per_em * 0.25);
 
+    // Subtle overlap feathers the seam against adjacent glyphs to prevent hairline gaps.
+    let join_overlap = (units_per_em * 0.004).min(l_thick * 0.12);
+    let lx_draw = lx - join_overlap;
+    let rx_draw = if form == JoiningForm::Medial {
+        rx + join_overlap
+    } else {
+        rx
+    };
     let _ = seen_curve_dip;
-    let bow = (span * 0.082).min(units_per_em * 0.068);
-    let p0 = Point::new(lx, ly_mid);
-    let p3 = Point::new(rx, ry_mid);
-    let p1 = Point::new(lx + span * 0.30, ly_mid + (ry_mid - ly_mid) * 0.16 - bow * 1.15);
-    let p2 = Point::new(lx + span * 0.72, ly_mid + (ry_mid - ly_mid) * 0.62 - bow * 0.68);
-    let spine = Segment::Cubic(p0, p1, p2, p3);
 
-    const SAMPLES: usize = 20;
-    // Fix 1: exact 1.18x swell at bell's peak
-    let t_peak = 0.442_f64;
-    let base_peak = l_thick * (1.0 - t_peak) + r_thick * t_peak;
-    let peak_extra = (l_thick * 1.18 - base_peak).max(0.0);
-    let mut top_pts = Vec::with_capacity(SAMPLES + 1);
-    let mut bot_pts = Vec::with_capacity(SAMPLES + 1);
+    // Authentic Jameel Noori Kasheeda proportions (`1001436460.png`):
+    // - Taut, flatter-sweeping crescent arch (~2.6% of span, capped at 0.028 em).
+    // - Crisp controlled reed-pen swell (~16% of stroke thickness, never puffy).
+    let bow_top = (span * 0.026).min(units_per_em * 0.028);
+    let belly_extra = (l_thick * 0.16).min(units_per_em * 0.014);
+    let bow_bot = bow_top + belly_extra;
+
+    // Slight qalam bevel offset on the Initial right entry cap (~70-75 deg nib cut).
+    let nib_bevel_x = if form == JoiningForm::Initial {
+        r_thick * 0.34
+    } else {
+        0.0
+    };
+    let top_l = Point::new(lx_draw, ly_mid + l_thick * 0.46);
+    let bot_l = Point::new(lx_draw, ly_mid - l_thick * 0.54);
+    let top_r = Point::new(rx_draw + nib_bevel_x * 0.55, ry_mid + r_thick * 0.46);
+    let bot_r = Point::new(rx_draw - nib_bevel_x * 0.45, ry_mid - r_thick * 0.54);
+
+    // Attenuate bow slightly on steeper diagonals so sweeps stay straight-flowing and monotonic.
+    let edge_diag_slope = ((ry_mid - ly_mid) / (rx_draw - lx_draw).abs().max(1.0)).abs();
+    let diag_damp = 1.0 / (1.0 + 1.5 * edge_diag_slope * edge_diag_slope);
+    let top_dip = bow_top * diag_damp;
+    let bot_dip = bow_bot * diag_damp;
+
+    // Use each edge's OWN chord frame via `bridge_single_cubic_crescent` with zero-inflection
+    // guarantee (prevents S-bends into the next letter even on tapered diagonal `س`/`ش`).
+    let zero_tan = Point::new(0.0, 0.0);
+    let top_seg = bridge_single_cubic_crescent(
+        top_l,
+        top_r,
+        top_dip,
+        0.44,
+        zero_tan,
+        zero_tan,
+        units_per_em,
+    );
+    let bot_seg = bridge_single_cubic_crescent(
+        bot_r,
+        bot_l,
+        bot_dip,
+        0.56,
+        zero_tan,
+        zero_tan,
+        units_per_em,
+    );
+
+    // Crisp slanted qalam nib entry cap (Initial) or tight join cap (Medial),
+    // keeping total contour to exactly 4 pure cubic segments.
+    let right_cap = if form == JoiningForm::Initial {
+        let p1 = top_r.lerp(bot_r, 1.0 / 3.0);
+        let p2 = top_r.lerp(bot_r, 2.0 / 3.0);
+        Segment::Cubic(
+            top_r,
+            Point::new(p1.x + nib_bevel_x * 0.08, p1.y),
+            Point::new(p2.x + nib_bevel_x * 0.04, p2.y),
+            bot_r,
+        )
+    } else {
+        let r_nib_out = join_overlap * 0.50;
+        Segment::Cubic(
+            top_r,
+            Point::new(top_r.x + r_nib_out, top_r.y),
+            Point::new(bot_r.x + r_nib_out, bot_r.y),
+            bot_r,
+        )
+    };
+    let l_nib_out = join_overlap * 0.50;
+    let left_cap = Segment::Cubic(
+        bot_l,
+        Point::new(bot_l.x - l_nib_out, bot_l.y),
+        Point::new(top_l.x - l_nib_out, top_l.y),
+        top_l,
+    );
+
     let mut apex_y = f64::NEG_INFINITY;
-
-    for k in 0..=SAMPLES {
-        let t = k as f64 / SAMPLES as f64;
-        let pt = spine.eval(t);
-        let d = spine.deriv(t);
-        let len = (d.x * d.x + d.y * d.y).sqrt().max(1e-6);
-        let (nx, ny) = (-d.y / len, d.x / len);
-        let base_w = l_thick * (1.0 - t) + r_thick * t;
-        let bell = (std::f64::consts::PI * t.powf(0.85)).sin().max(0.0).powf(1.4);
-        let w_cur = base_w + peak_extra * bell;
-        let pt_top = Point::new(pt.x + nx * w_cur * 0.44, pt.y + ny * w_cur * 0.44);
-        let pt_bot = Point::new(pt.x - nx * w_cur * 0.56, pt.y - ny * w_cur * 0.56);
-        apex_y = apex_y.max(pt_top.y);
-        top_pts.push(pt_top);
-        bot_pts.push(pt_bot);
+    for k in 0..=32 {
+        apex_y = apex_y.max(top_seg.eval(k as f64 / 32.0).y);
     }
 
-    // v1.4.0: smooth Cubic segments (Catmull-Rom style tangents from neighbors).
-    // 20 line segments looked faceted at large sizes; cubic through same samples is smooth.
-    let mut curve_contour = Vec::with_capacity(SAMPLES * 2 + 2);
-    for k in 0..SAMPLES {
-        let p0 = top_pts[k];
-        let p3 = top_pts[k + 1];
-        let prev = if k > 0 { top_pts[k - 1] } else { p0 };
-        let next = if k + 2 <= SAMPLES { top_pts[k + 2] } else { p3 };
-        let tan0 = Point::new((p3.x - prev.x) / 6.0, (p3.y - prev.y) / 6.0);
-        let tan3 = Point::new((next.x - p0.x) / 6.0, (next.y - p0.y) / 6.0);
-        let c1 = Point::new(p0.x + tan0.x, p0.y + tan0.y);
-        let c2 = Point::new(p3.x - tan3.x, p3.y - tan3.y);
-        curve_contour.push(Segment::Cubic(p0, c1, c2, p3));
-    }
-    let cap_tip = Point::new(p3.x + r_thick * 0.18, p3.y + r_thick * 0.18);
-    curve_contour.push(Segment::Quad(top_pts[SAMPLES], cap_tip, bot_pts[SAMPLES]));
-    for k in (1..=SAMPLES).rev() {
-        let p0 = bot_pts[k];
-        let p3 = bot_pts[k - 1];
-        let prev = if k < SAMPLES { bot_pts[k + 1] } else { p0 };
-        let next = if k >= 2 { bot_pts[k - 2] } else { p3 };
-        let tan0 = Point::new((p3.x - prev.x) / 6.0, (p3.y - prev.y) / 6.0);
-        let tan3 = Point::new((next.x - p0.x) / 6.0, (next.y - p0.y) / 6.0);
-        let c1 = Point::new(p0.x + tan0.x, p0.y + tan0.y);
-        let c2 = Point::new(p3.x - tan3.x, p3.y - tan3.y);
-        curve_contour.push(Segment::Cubic(p0, c1, c2, p3));
-    }
-    curve_contour.push(Segment::Line(bot_pts[0], top_pts[0]));
-
+    let curve_contour = vec![top_seg, right_cap, bot_seg, left_cap];
     let center_x = 0.5 * (lx + rx);
 
     Some(KashidaCurve {
@@ -545,6 +580,51 @@ pub fn build_kashida_curve(
 /// (`cx - eps` and `cx + eps` both cross exactly 2 edges with matching thickness).
 /// Prevents slicing across tight diagonal stems or joints inside whole-word ligatures
 /// (such as Jameel Noori Nastaleeq Regular).
+fn cut_stability_penalty(
+    main: &[Segment],
+    cut_x: f64,
+    thickness: f64,
+    ref_slope: f64,
+    units_per_em: f64,
+) -> f64 {
+    let eps = (units_per_em * 0.022).max(12.0);
+    let mut max_rel_delta = 0.0f64;
+    let mut max_slope_delta = 0.0f64;
+    for probe_x in [cut_x - eps, cut_x + eps] {
+        let mut ys = Vec::with_capacity(4);
+        let mut slopes = Vec::with_capacity(4);
+        for seg in main {
+            for t in seg.solve_x(probe_x) {
+                ys.push(seg.eval(t).y);
+                let d = seg.deriv(t);
+                let s = if d.x.abs() > 1e-5 {
+                    (d.y / d.x).abs()
+                } else {
+                    999.0
+                };
+                slopes.push(s);
+            }
+        }
+        if ys.len() != 2 {
+            return 1.60;
+        }
+        ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let p_thick = ys[1] - ys[0];
+        let ratio = p_thick / thickness.max(1e-6);
+        if !(0.60..=1.45).contains(&ratio) {
+            return 1.60;
+        }
+        max_rel_delta = max_rel_delta.max((ratio - 1.0).abs());
+        let p_avg_slope = 0.5 * (slopes[0] + slopes[1]);
+        max_slope_delta = max_slope_delta.max((p_avg_slope - ref_slope).abs());
+    }
+    if max_rel_delta <= 0.26 && max_slope_delta <= 0.24 {
+        max_rel_delta * 0.45
+    } else {
+        0.65 + max_rel_delta * 0.65
+    }
+}
+
 fn is_stable_cut_run(
     main: &[Segment],
     cut_x: f64,
@@ -564,7 +644,7 @@ fn is_stable_cut_run(
         }
         ys.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let p_thick = ys[1] - ys[0];
-        if p_thick < thickness * 0.62 || p_thick > thickness * 1.45 {
+        if p_thick < thickness * 0.74 || p_thick > thickness * 1.30 {
             return false;
         }
     }
@@ -644,7 +724,8 @@ pub fn find_best_cut(
     let mut best: Option<CutCandidate> = None;
 
     for step in start_pct..=end_pct {
-        let cx = main_bb.min_x + main_width * (step as f64 / 100.0);
+        let frac = step as f64 / 100.0;
+        let cx = main_bb.min_x + main_width * frac;
 
         let hits_secondary = bbs.iter().enumerate().any(|(i, bb)| {
             i != main_idx && main_bb.contains(bb, 1.0) && bb.min_x <= cx && cx <= bb.max_x
@@ -685,15 +766,13 @@ pub fn find_best_cut(
         }
 
         let avg_slope = 0.5 * (s_bot + s_top);
-        // Strongly prefer cuts inside locally flat, constant-thickness stroke runs
-        // (prevents slicing curved diagonal joints in Beaconhouse/Mehr/Noto).
-        let stability_penalty = if is_stable_cut_run(main, cx, thickness, units_per_em) {
-            0.0
-        } else {
-            0.85
-        };
-        let score =
-            avg_slope * 2.0 + max_slope * 0.5 + (thickness / units_per_em) * 1.5 + stability_penalty;
+        let stability_penalty = cut_stability_penalty(main, cx, thickness, avg_slope, units_per_em);
+        let center_bias = (frac - 0.5).abs() * 0.12;
+        let score = avg_slope * 2.0
+            + max_slope * 0.5
+            + (thickness / units_per_em) * 1.5
+            + stability_penalty
+            + center_bias;
 
         let is_better = best.as_ref().map_or(true, |b| score < b.score);
         if is_better {
@@ -776,6 +855,18 @@ pub fn apply_vector_kashida_with_config(
     text: &str,
     strength: f32,
     config: &KashidaConfig,
+) -> usize {
+    apply_vector_kashida_internal(face, glyphs, infos, text, strength, config, None)
+}
+
+fn apply_vector_kashida_internal(
+    face: &rustybuzz::Face,
+    glyphs: &mut [GlyphPath],
+    infos: &[rustybuzz::GlyphInfo],
+    text: &str,
+    strength: f32,
+    config: &KashidaConfig,
+    max_line_words: Option<usize>,
 ) -> usize {
     if !strength.is_finite()
         || strength <= 0.0
@@ -901,7 +992,7 @@ pub fn apply_vector_kashida_with_config(
         //   are never stretched (keeps کے، ہے، رہتے، پیسے، کرتے، کی، میں unbroken).
         if !is_ligature
             && (matches!(ch, 'ں' | 'ے' | 'ۓ')
-                || (matches!(ch, 'ی' | 'ي')
+                || (matches!(ch, 'ی' | 'ي' | 'ى')
                     && matches!(form, JoiningForm::Final | JoiningForm::Isolated))
                 || !config.eligible_chars.contains(&ch))
         {
@@ -1141,8 +1232,30 @@ pub fn apply_vector_kashida_with_config(
     let mut cluster_shifts: HashMap<u32, MarkShift> = HashMap::new();
     let mut stretched_count = 0usize;
 
-    let mut word_ids: Vec<usize> = by_word.keys().copied().collect();
-    word_ids.sort_unstable();
+    let mut word_order: Vec<(f64, usize, usize)> = by_word
+        .iter()
+        .map(|(&wid, entries)| {
+            let best_prio = entries
+                .iter()
+                .map(|e| e.priority)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let wlen = word_texts_len.get(&wid).copied().unwrap_or(0);
+            let rank = best_prio + (wlen.min(7) as f64) * 1.5;
+            (rank, wlen, wid)
+        })
+        .collect();
+    if let Some(cap) = max_line_words {
+        word_order.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        word_order.truncate(cap);
+    } else {
+        word_order.sort_by_key(|&(_, _, wid)| wid);
+    }
+    let word_ids: Vec<usize> = word_order.into_iter().map(|(_, _, wid)| wid).collect();
 
     for wid in word_ids {
         let mut entries = by_word.remove(&wid).unwrap_or_default();
@@ -1153,7 +1266,14 @@ pub fn apply_vector_kashida_with_config(
                 .then_with(|| a.glyph_idx.cmp(&b.glyph_idx))
         });
 
-        // v1.3.0: If word has any internal (non-isolated) connector candidate,
+        let word_base_len = word_texts_len.get(&wid).copied().unwrap_or(4);
+        let len_weight = match word_base_len {
+            0..=3 => 0.74,
+            4 => 0.90,
+            _ => 1.06,
+        };
+
+        // If the word has any internal (non-isolated) connector candidate,
         // ignore Isolated bowls (so انصاف stretches ص-ا, not isolated ف).
         let has_internal = entries.iter().any(|e| e.priority >= 70.0);
         let filtered: Vec<CandidateEntry> = entries
@@ -1181,9 +1301,9 @@ pub fn apply_vector_kashida_with_config(
 
             match entry.action {
                 StretchAction::SeenCurve { form } => {
-                    // v1.3.0: qat-based cap (kashish-e-seen sweep = 5 qat per Rehnuma-e-Khushnawisi p.14)
+                    // Qat-based sweep (5 qat per Rehnuma-e-Khushnawisi), balanced by word length.
                     let qat = upem / 14.0;
-                    let stretch_dx = (strength * 5.0 * qat).round() as i32;
+                    let stretch_dx = (strength * 5.0 * qat * len_weight).round() as i32;
                     if stretch_dx <= 0 {
                         continue;
                     }
@@ -1209,13 +1329,13 @@ pub fn apply_vector_kashida_with_config(
                         // Conservative, proportional stretch for whole-word ligatures (JNN Regular).
                         upem * (0.48 + 0.16 * width_ratio)
                     } else if matches!(form, JoiningForm::Medial | JoiningForm::Initial) {
-                        // Balanced InPage K-Always medial & initial connector length.
+                        // Balanced medial & initial connector length.
                         upem * (0.62 + 0.18 * width_ratio)
                     } else {
                         // Sleek, authoritative final/isolated bowl sweep.
                         upem * (0.60 + 0.28 * width_ratio)
                     };
-                    let stretch_dx = (strength * base_stretch).round() as i32;
+                    let stretch_dx = (strength * base_stretch * len_weight).round() as i32;
                     if stretch_dx <= 0 {
                         continue;
                     }
@@ -1398,9 +1518,10 @@ pub fn justify_line_vector_kashida(
         .iter()
         .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));
 
-    // Probe unit gain at strength = 1.0 on a cloned glyph slice (fast, pure in-memory).
+    // Probe unit gain at strength = 1.0 on a cloned glyph slice (pure in-memory, O(N)).
     let mut probe = glyphs.to_vec();
-    let probe_count = apply_vector_kashida_with_config(face, &mut probe, infos, text, 1.0, config);
+    let probe_count =
+        apply_vector_kashida_internal(face, &mut probe, infos, text, 1.0, config, None);
     if probe_count == 0 {
         return (0, 0);
     }
@@ -1412,10 +1533,46 @@ pub fn justify_line_vector_kashida(
         return (0, 0);
     }
 
+    // Soft per-line cap: on dense lines (>= 6 stretched candidates), prefer fewer
+    // higher-priority sites when they can comfortably absorb the slack.
+    let mut selected_cap: Option<usize> = None;
+    let mut selected_gain = unit_gain;
+    if probe_count >= 6 {
+        let soft_cap = ((probe_count as f64) * 0.68).ceil().max(4.0) as usize;
+        if soft_cap < probe_count {
+            let mut capped_probe = glyphs.to_vec();
+            let capped_count = apply_vector_kashida_internal(
+                face,
+                &mut capped_probe,
+                infos,
+                text,
+                1.0,
+                config,
+                Some(soft_cap),
+            );
+            let capped_adv: i32 = capped_probe
+                .iter()
+                .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));
+            let capped_gain = capped_adv.saturating_sub(natural_adv);
+            if capped_count > 0 && (slack_units as f64) <= (capped_gain as f64) * 1.15 {
+                selected_cap = Some(soft_cap);
+                selected_gain = capped_gain;
+            }
+        }
+    }
+
     // Solve proportional strength so the line flushes cleanly without overshooting.
-    let target_strength = ((slack_units as f64) / (unit_gain as f64)).clamp(0.10, 1.35) as f32;
-    let count =
-        apply_vector_kashida_with_config(face, glyphs, infos, text, target_strength, config);
+    let target_strength =
+        ((slack_units as f64) / (selected_gain as f64)).clamp(0.10, 1.35) as f32;
+    let count = apply_vector_kashida_internal(
+        face,
+        glyphs,
+        infos,
+        text,
+        target_strength,
+        config,
+        selected_cap,
+    );
     let final_adv: i32 = glyphs
         .iter()
         .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));

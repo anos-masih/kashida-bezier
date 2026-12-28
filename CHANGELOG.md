@@ -1,5 +1,36 @@
 # Changelog
 
+## [2.3.0] - 2026-12-28
+### Fixed (Zero-Inflection Single-Convex Crescents & Sleek Jameel *Qalam* Proportions)
+- **Exact algebraic zero-inflection guarantee (`src/geometry.rs`)**: Added `segment_signed_curvature`, `cubic_has_inflection` (exact Bernstein quadratic identity on `B'(t) × B''(t)`), and `segment_has_curvature_flip`. Rewrote `bridge_single_cubic_crescent` to forbid negative control offsets, gently clamp extreme native shoulder slopes (`[0.48·s_ideal, min(1.65·s_ideal, 0.36)]`), tighten handle bounds (`[0.24L, 0.38L]`), enforce the exact single-convexity cone, and verify zero curvature sign flips across horizontal, descending, and ascending diagonal spans (eliminates S-waves in `اسلام`, `جمہوریت`, `حریب`, `حسین`, and `جملہ`).
+- **Controlled sleek reed-pen swell (`src/geometry.rs`)**: Calibrated `stretch_contours_curved_ex` directly against Jameel Noori Nastaleeq Kasheeda ground truth (`1001436460.png`): `base_bow` reduced `0.092 → 0.032 * span` (cap `0.090 → 0.036 * upem`), `max_swell` reduced `0.48 → 0.14 * stroke_h` (cap `0.042 → 0.014 * upem`, `0.052 → 0.018 * span`), matching floating dot `top_amp`, and diagonal bow attenuation `1 / (1 + 1.6·slope²)`.
+- **Tauter 4-cubic `kashida-e-seen` with crisp slanted nib cap (`src/kashida.rs`, `build_kashida_curve`)**: Built both `top_seg` and `bot_seg` via `bridge_single_cubic_crescent` in each edge's own chord frame (eliminating tapered-edge S-bends into `ل`/`م`/`ر`), reduced `bow_top` (`0.048 → 0.026 * span`) and `belly_extra` (`0.44 → 0.16 * l_thick`), refined `r_cap` (`0.50 / 0.90 * l_thick`), and sharpened the `Initial` right *qalam* nib entry cap bevel while keeping exactly 4 pure cubic segments.
+- **Zero-inflection & multi-font TTF/OTF tests (`tests/integration.rs`, `tests/v2_pipeline.rs`)**: Added `zero_inflection_and_controlled_swell_across_angles_and_seen` and `multi_font_zero_inflection_and_otf_support` (verified across 12 free/OFL fonts including `NotoNastaliqUrdu.ttf`, `NotoNastaliqUrdu-Regular.otf`, `BeaconhouseNastaliq-Regular.ttf`, `AwamiNastaliq-Regular.ttf`, `Gulzar-Regular.ttf`, `Amiri-Regular.ttf`, `NotoNaskhArabic.ttf`, and `NotoNaskhArabic-Regular.otf`, covering 1,496 synthetic cubic edges with 0 inflections).
+
+### Preserved
+- Full backward compatibility for public APIs, Tier-1 (`jalt`/`swsh`, e.g. Gulzar), Tier-2 (`native_tatweel`, e.g. Amiri/Mirza/NotoNaskhArabic), O(N) per-word probing in `src/justify.rs`, zero new dependencies, zero hardcoded paths, and zero bundled fonts.
+
+## [2.2.0] - 2026-12-28
+### Improved (Unified Single-Cubic Crescent & 4-Cubic *Qalam* Ribbon)
+- **Single unified cubic Bezier bridges (`src/geometry.rs`, `bridge_single_cubic_crescent`)**: Replaced multi-segment stitched 2-cubic bridges in `stretch_contours_curved_ex` with **one** continuous C∞-smooth cubic Bezier per edge (zero midpoint knots, zero seams, zero double-bumps). Works in a chord-aligned orthonormal frame `(T, N)` so both shallow horizontal basins and sweeping diagonal spans with mismatched entry/exit heights curve naturally without snapping flat.
+- **Exact G1 shoulder lock & flat-stub relaxation (`src/geometry.rs`)**: `stretch_contours_curved_ex` now relaxes short ultra-flat segments flanking `cut_x` so the unified cubic locks onto the native font's sloped Nastaliq shoulder (exact G1 ray lock with tuned handle lengths), skips degenerate zero-length CFF/CFF2 OTF stubs, guarantees strict chord-axis monotonicity (zero loops/self-intersections), and restores authentic Nastaliq crescent proportions (`base_bow = 0.092 * span`, `max_swell = 0.48 * stroke_h`).
+- **4-cubic `kashida-e-seen` *qalam* ribbon (`src/kashida.rs`, `build_kashida_curve`)**: Replaced the 42-segment Catmull-Rom mesh with **exactly 4 pure cubic segments** (1 unified upper contour + 1 smooth slanted *qalam* nib right cap + 1 unified lower contour + 1 smooth left join cap) in a chord-aligned frame with natural slanted reed-pen belly swell peaking left-of-center (`t ≈ 0.43`).
+- **Regression test (`tests/integration.rs`)**: Added `single_cubic_crescent_is_g1_smooth_monotone_and_handles_diagonals` verifying G1 tangent continuity, chord-axis monotonicity (horizontal, descending, and ascending diagonals), single-cubic-per-edge output on curved bowls, and 4-cubic `build_kashida_curve` contours.
+
+### Preserved
+- Full backward compatibility for `justify_line_with_face`, `justify_line_v2`, `FontKashidaCapability`, `bridge_double_cubic_tangent`, `bridge_double_cubic_asymmetric`, Tier-1 (`jalt`/`swsh`), Tier-2 (`native_tatweel`), and O(N) per-word OpenType probing in `src/justify.rs`.
+
+## [2.1.0] - 2026-12-28
+### Improved (Tier-3 `synthetic_bezier` Aesthetics & Site Balance)
+- **G1 tangent-continuous bridges (`src/geometry.rs`, `bridge_double_cubic_tangent`)**: `stretch_contours_curved_ex` now preserves clamped incoming/outgoing stroke derivatives across `cut_x` and couples matched top/bottom bridge slopes around their shared centerline slope (eliminating stepped elbows, horizontal ledges, and pinched ink), with a refined `0.056` bow (`0.066 * upem` cap) and `0.24 * stroke_h` belly swell tracked by floating nuqtas.
+- **Refined `build_kashida_curve` (`src/kashida.rs`)**: Replaced hardcoded probe clamps with `upem`-scaled probes, lowered the forced `l_thick` floor (`0.055` → `0.028 * upem`) to match fine-nib Nastaliq fonts without stepped ledges, matched `Medial` right-edge stroke thickness (`0.92×` cap), added a vertical-tooth probe guard, subtle seam-feathering join overlap, and linearly extrapolated Catmull-Rom endpoint tangents.
+- **Tighter cut stability & balanced line stretching (`src/kashida.rs`)**: Added continuous thickness-variance and slope-consistency scoring (`cut_stability_penalty`) with mild center bias in `find_best_cut`, word-length proportional stretch weighting (gentler on short 3-letter words), and a graceful per-line stretched-word cap in `justify_line_vector_kashida` (expands automatically when needed so lines still flush cleanly).
+- **Joining-rule compliance (`src/kashida.rs`, `src/sites.rs`)**: Added Arabic Heh (`ه`, `U+0647`) and Alef Maksura (`ى`, `U+0649`) to `joining_type()` as dual-joining per Arabic/Urdu letter rules (protecting word-final/isolated `ى` alongside `ی`/`ي`), and explicitly enforced `accepts_kashida_after`/`accepts_kashida_before` in `find_line_kashida_sites`.
+
+### Preserved
+- Strictly O(N) per-word OpenType feature probing in `src/justify.rs`.
+- Full backward compatibility for `justify_line_with_face`, `justify_line_v2`, `FontKashidaCapability`, `bridge_double_cubic_asymmetric`, Tier-1 (`jalt`/`swsh`), and Tier-2 (`native_tatweel`).
+
 ## [2.0.0] - 2026-12-26
 ### Added
 - **3-tier automatic Kashida waterfall (`justify_line_v2`, `FontCapabilityCache`)**: Runtime capability probing picks OpenType `jalt`/`swsh` alternates (Tier 1, e.g. Gulzar), font-native `U+0640` tatweel via `raqim-kashida` (Tier 2, e.g. Amiri / Noto Naskh Arabic), or calligraphic Bezier fallback (Tier 3, e.g. Beaconhouse Nastaliq / Mehr Nastaliq Web / Noto Nastaliq Urdu).

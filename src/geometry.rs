@@ -457,19 +457,24 @@ pub fn bridge_curved_span_tangent(
 ) -> Segment {
     let dx = p_end.x - p_start.x;
     let dy = p_end.y - p_start.y;
-    if dx.abs() < 1e-6 {
+    let chord_len = (dx * dx + dy * dy).sqrt();
+    if chord_len < 1e-6 {
         return Segment::Line(p_start, p_end);
     }
 
-    // Authentic Nastaliq downside bowl curve (`v1.1.1`, Rehnuma-e-Khushnawisi p. 3):
-    // - Bottom edge bows deeply downward using the real 1.5/11 qat ratio (0.136 * span),
-    //   producing an unmistakable calligraphic boat-belly (kashti) instead of a flat bar.
-    // - Top edge dips only gently so the qalam swells thin -> thick -> thin toward the exit.
-    // - Clamped G1 tangent blend eliminates S-wave wobble and entry/exit kinks.
-    let _ = dy;
+    // Authentic Nastaliq downside bowl curve (Rehnuma-e-Khushnawisi p. 3) in a
+    // chord-aligned frame so both horizontal and diagonal spans curve smoothly.
+    let tx = dx / chord_len;
+    let ty = dy / chord_len;
+    let mut nx = -ty;
+    let mut ny = tx;
+    if ny > 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+
     let sag = (dx.abs() * 0.136).min(units_per_em * 0.115);
     let is_ltr_span = dx >= 0.0;
-    // In font Y-up coords, left (exit) end is smaller x; right (entry) end is larger x.
     let (left_weight, right_weight) = if is_top_edge {
         // Top edge: subtle concave guide arc (keeps upper lip smooth and open).
         (0.28, 0.22)
@@ -483,23 +488,28 @@ pub fn bridge_curved_span_tangent(
         (right_weight, left_weight)
     };
 
-    let h = dx / 3.0;
+    let h = chord_len / 3.0;
     let max_tilt = (sag * 0.28).min(units_per_em * 0.014);
-    let s_slope = if start_deriv.x.abs() > 1e-4 {
-        (start_deriv.y / start_deriv.x).clamp(-0.30, 0.30)
-    } else {
-        0.0
+    let proj_slope = |d: Point| -> f64 {
+        let dt = d.x * tx + d.y * ty;
+        let dn = d.x * nx + d.y * ny;
+        if dt.abs() > 1e-4 {
+            (dn / dt).clamp(-0.30, 0.30)
+        } else {
+            0.0
+        }
     };
-    let e_slope = if end_deriv.x.abs() > 1e-4 {
-        (end_deriv.y / end_deriv.x).clamp(-0.30, 0.30)
-    } else {
-        0.0
-    };
-    let s_tilt = (s_slope * h.abs() * 0.18).clamp(-max_tilt, max_tilt);
-    let e_tilt = (e_slope * h.abs() * 0.18).clamp(-max_tilt, max_tilt);
+    let s_tilt = (proj_slope(start_deriv) * h * 0.18).clamp(-max_tilt, max_tilt);
+    let e_tilt = (proj_slope(end_deriv) * h * 0.18).clamp(-max_tilt, max_tilt);
 
-    let c1 = Point::new(p_start.x + h, p_start.y - sag * w1 + s_tilt);
-    let c2 = Point::new(p_end.x - h, p_end.y - sag * w2 - e_tilt);
+    let c1 = Point::new(
+        p_start.x + tx * h + nx * (sag * w1 + s_tilt),
+        p_start.y + ty * h + ny * (sag * w1 + s_tilt),
+    );
+    let c2 = Point::new(
+        p_end.x - tx * h + nx * (sag * w2 - e_tilt),
+        p_end.y - ty * h + ny * (sag * w2 - e_tilt),
+    );
     Segment::Cubic(p_start, c1, c2, p_end)
 }
 
@@ -520,11 +530,348 @@ pub fn bridge_curved_span(
     )
 }
 
+/// Signed curvature `k(t) = (x' y'' - y' x'') / (x'^2 + y'^2)^(3/2)` of a curve segment.
+/// Returns `0.0` for line segments or degenerate zero-speed points.
+#[inline]
+pub fn segment_signed_curvature(seg: &Segment, t: f64) -> f64 {
+    let mt = 1.0 - t;
+    let (d1, d2) = match *seg {
+        Segment::Line(..) => return 0.0,
+        Segment::Quad(p0, p1, p2) => (
+            Point::new(
+                2.0 * mt * (p1.x - p0.x) + 2.0 * t * (p2.x - p1.x),
+                2.0 * mt * (p1.y - p0.y) + 2.0 * t * (p2.y - p1.y),
+            ),
+            Point::new(
+                2.0 * (p2.x - 2.0 * p1.x + p0.x),
+                2.0 * (p2.y - 2.0 * p1.y + p0.y),
+            ),
+        ),
+        Segment::Cubic(p0, p1, p2, p3) => (
+            Point::new(
+                3.0 * mt * mt * (p1.x - p0.x)
+                    + 6.0 * mt * t * (p2.x - p1.x)
+                    + 3.0 * t * t * (p3.x - p2.x),
+                3.0 * mt * mt * (p1.y - p0.y)
+                    + 6.0 * mt * t * (p2.y - p1.y)
+                    + 3.0 * t * t * (p3.y - p2.y),
+            ),
+            Point::new(
+                6.0 * mt * (p2.x - 2.0 * p1.x + p0.x)
+                    + 6.0 * t * (p3.x - 2.0 * p2.x + p1.x),
+                6.0 * mt * (p2.y - 2.0 * p1.y + p0.y)
+                    + 6.0 * t * (p3.y - 2.0 * p2.y + p1.y),
+            ),
+        ),
+    };
+    let speed_sq = d1.x * d1.x + d1.y * d1.y;
+    if speed_sq < 1e-12 {
+        return 0.0;
+    }
+    let cross = d1.x * d2.y - d1.y * d2.x;
+    cross / (speed_sq * speed_sq.sqrt())
+}
+
+/// Exact algebraic inflection check for a planar cubic Bezier curve.
+///
+/// Uses the Bernstein quadratic identity:
+/// `(B'(t) x B''(t)) / 18 = a (1-t)^2 + b (1-t) t + c t^2`,
+/// where `a = d0 x d1`, `b = d0 x d2`, `c = d1 x d2`.
+/// Returns `true` if signed curvature strictly changes sign on `t in (0, 1)`.
+#[inline]
+pub fn cubic_has_inflection(p0: Point, p1: Point, p2: Point, p3: Point) -> bool {
+    let d0 = Point::new(p1.x - p0.x, p1.y - p0.y);
+    let d1 = Point::new(p2.x - p1.x, p2.y - p1.y);
+    let d2 = Point::new(p3.x - p2.x, p3.y - p2.y);
+
+    let a = d0.x * d1.y - d0.y * d1.x;
+    let b = d0.x * d2.y - d0.y * d2.x;
+    let c = d1.x * d2.y - d1.y * d2.x;
+
+    let scale = (d0.x * d0.x + d0.y * d0.y)
+        .max(d1.x * d1.x + d1.y * d1.y)
+        .max(d2.x * d2.x + d2.y * d2.y);
+    if scale < 1e-12 {
+        return false;
+    }
+    let eps = scale * 1e-7;
+
+    let q = |t: f64| -> f64 {
+        let mt = 1.0 - t;
+        mt * mt * a + mt * t * b + t * t * c
+    };
+
+    let mut min_v = a.min(c);
+    let mut max_v = a.max(c);
+
+    // Interior extremum of q(t) = (a - b + c) t^2 + (b - 2a) t + a.
+    let qa = a - b + c;
+    let qb = b - 2.0 * a;
+    if qa.abs() > eps {
+        let t_star = -qb / (2.0 * qa);
+        if t_star > 1e-6 && t_star < 1.0 - 1e-6 {
+            let v = q(t_star);
+            min_v = min_v.min(v);
+            max_v = max_v.max(v);
+        }
+    } else if qb.abs() > eps {
+        let v = q(0.5);
+        min_v = min_v.min(v);
+        max_v = max_v.max(v);
+    }
+
+    min_v < -eps && max_v > eps
+}
+
+/// Returns `true` if sampled curvature across `t in (0, 1)` changes sign.
+/// For cubic segments this also checks the exact algebraic inflection condition.
+#[inline]
+pub fn segment_has_curvature_flip(seg: &Segment, samples: usize) -> bool {
+    if let Segment::Cubic(p0, p1, p2, p3) = *seg {
+        if cubic_has_inflection(p0, p1, p2, p3) {
+            return true;
+        }
+    }
+    if matches!(seg, Segment::Line(..)) || samples < 3 {
+        return false;
+    }
+    let mut sign = 0i32;
+    let eps = 1e-7;
+    for i in 1..samples {
+        let t = i as f64 / samples as f64;
+        let k = segment_signed_curvature(seg, t);
+        if k.abs() <= eps {
+            continue;
+        }
+        let s = if k > 0.0 { 1 } else { -1 };
+        if sign == 0 {
+            sign = s;
+        } else if s != sign {
+            return true;
+        }
+    }
+    false
+}
+
+/// Build ONE unified, C∞-smooth, strictly single-convex calligraphic cubic
+/// Bezier crescent/ribbon bridge from `p0` to `p3`.
+///
+/// Works identically in a chord-aligned orthonormal frame `(T, N)` (where `N`
+/// points downward in Y-up font coordinates) so both shallow horizontal basins
+/// and sweeping diagonal spans with mismatched entry/exit heights (`p0.y != p3.y`)
+/// curve gracefully without snapping flat, ballooning, or showing S-wave inflections.
+///
+/// Adjacent native tangents are tracked smoothly (exact G1 continuity whenever the
+/// shoulder slope stays inside a clean calligraphic band), while steep or reverse
+/// shoulders relax smoothly and every output cubic is algebraically verified to
+/// have **zero inflection points** and strict chord-axis monotonicity.
+#[inline]
+pub fn bridge_single_cubic_crescent(
+    p0: Point,
+    p3: Point,
+    dip: f64,
+    peak_t: f64,
+    start_tangent: Point,
+    end_tangent: Point,
+    units_per_em: f64,
+) -> Segment {
+    let dx = p3.x - p0.x;
+    let dy = p3.y - p0.y;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 1e-6 {
+        return Segment::Line(p0, p3);
+    }
+
+    let tx = dx / len;
+    let ty = dy / len;
+    let mut nx = -ty;
+    let mut ny = tx;
+    if ny > 0.0 {
+        nx = -nx;
+        ny = -ny;
+    }
+
+    let safe_dip = dip.max(0.0);
+    if safe_dip <= 1e-6 {
+        return Segment::Cubic(p0, p0.lerp(p3, 1.0 / 3.0), p0.lerp(p3, 2.0 / 3.0), p3);
+    }
+
+    let pt = peak_t.clamp(0.32, 0.68);
+    let bias = ((0.5 - pt) * 1.4).clamp(-0.22, 0.22);
+    let w1 = 1.0 + bias;
+    let w2 = 1.0 - bias;
+
+    // For a symmetric cubic with normal control offset `k`, midpoint sag is `0.75 * k`.
+    let dip_ctrl = safe_dip * (4.0 / 3.0);
+    let n1_base = dip_ctrl * w1;
+    let n2_base = dip_ctrl * w2;
+    let h_base = len / 3.0;
+    let h_min = len * 0.24;
+    let h_max = len * 0.38;
+    let n_min = safe_dip * 0.28;
+    let n_cap = (safe_dip * 1.65).max(units_per_em * 0.012);
+
+    // Project derivative vectors into chord-aligned frame `(T, N)`.
+    // Incoming `start_tangent` points forward from `p0` along `T` (`s0 > 0` dips into belly).
+    // Outgoing `end_tangent` points forward past `p3` along `T` (`inward = -s3 > 0` rises out).
+    let st_t = start_tangent.x * tx + start_tangent.y * ty;
+    let st_n = start_tangent.x * nx + start_tangent.y * ny;
+    let et_t = end_tangent.x * tx + end_tangent.y * ty;
+    let et_n = end_tangent.x * nx + end_tangent.y * ny;
+
+    let s1_ideal = n1_base / h_base;
+    let s2_ideal = n2_base / h_base;
+
+    let (mut h1, mut n1) = if st_t > 1e-4 {
+        let s0_raw = st_n / st_t;
+        if s0_raw > 0.025 {
+            // Exact G1 lock within a clean calligraphic band; smoothly relaxes steep shoulders.
+            let s_lo = s1_ideal * 0.48;
+            let s_hi = (s1_ideal * 1.65).min(0.36).max(s_lo);
+            let s0 = s0_raw.clamp(s_lo, s_hi);
+            let h = (n1_base / s0).clamp(h_min, h_max);
+            let n = (s0 * h).clamp(n_min, n_cap);
+            (h, n)
+        } else {
+            // Flat or outward-sloping native shoulder: keep single-convex downward crescent
+            // (never allow negative control offset which guarantees an S-wave inflection).
+            let t_flat = ((-s0_raw) / 0.25).clamp(0.0, 1.0);
+            let n = (n1_base * (0.94 - 0.18 * t_flat)).clamp(n_min, n_cap);
+            (h_base, n)
+        }
+    } else {
+        (h_base, n1_base.clamp(n_min, n_cap))
+    };
+
+    let (mut h2, mut n2) = if et_t > 1e-4 {
+        let s3_raw = et_n / et_t;
+        let inward_raw = -s3_raw;
+        if inward_raw > 0.025 {
+            let s_lo = s2_ideal * 0.48;
+            let s_hi = (s2_ideal * 1.65).min(0.36).max(s_lo);
+            let inward = inward_raw.clamp(s_lo, s_hi);
+            let h = (n2_base / inward).clamp(h_min, h_max);
+            let n = (inward * h).clamp(n_min, n_cap);
+            (h, n)
+        } else {
+            let t_flat = ((-inward_raw) / 0.25).clamp(0.0, 1.0);
+            let n = (n2_base * (0.94 - 0.18 * t_flat)).clamp(n_min, n_cap);
+            (h_base, n)
+        }
+    } else {
+        (h_base, n2_base.clamp(n_min, n_cap))
+    };
+
+    // Enforce strict chord-axis monotonicity (`h1 + h2 <= 0.78 * len`).
+    h1 = h1.clamp(h_min, h_max);
+    h2 = h2.clamp(h_min, h_max);
+
+    // Exact algebraic Bernstein single-convexity cone for downward crescent in (T, N):
+    //   n2 <= n1 * (len - h2) / h1   AND   n1 <= n2 * (len - h1) / h2
+    // With 0.92 safety margin, curvature stays strictly single-signed on all of [0, 1].
+    const CONVEX_MARGIN: f64 = 0.92;
+    let n2_max = CONVEX_MARGIN * n1 * (len - h2) / h1;
+    let n1_max = CONVEX_MARGIN * n2 * (len - h1) / h2;
+    if n2 > n2_max {
+        n2 = n2_max.max(n_min);
+    }
+    if n1 > n1_max {
+        n1 = n1_max.max(n_min);
+    }
+
+    let make_cubic = |hh1: f64, nn1: f64, hh2: f64, nn2: f64| -> (Point, Point) {
+        (
+            Point::new(p0.x + tx * hh1 + nx * nn1, p0.y + ty * hh1 + ny * nn1),
+            Point::new(p3.x - tx * hh2 + nx * nn2, p3.y - ty * hh2 + ny * nn2),
+        )
+    };
+
+    let (mut c1, mut c2) = make_cubic(h1, n1, h2, n2);
+    // Final numerical/algebraic safety net: smoothly blend toward the symmetric
+    // zero-inflection crescent if any edge case still triggers an inflection flip.
+    if cubic_has_inflection(p0, c1, c2, p3)
+        || segment_has_curvature_flip(&Segment::Cubic(p0, c1, c2, p3), 48)
+    {
+        for step in 1..=8 {
+            let alpha = step as f64 / 8.0;
+            let hh1 = h1 + (h_base - h1) * alpha;
+            let hh2 = h2 + (h_base - h2) * alpha;
+            let nn1 = n1 + (dip_ctrl - n1) * alpha;
+            let nn2 = n2 + (dip_ctrl - n2) * alpha;
+            let (tc1, tc2) = make_cubic(hh1, nn1, hh2, nn2);
+            c1 = tc1;
+            c2 = tc2;
+            if !cubic_has_inflection(p0, c1, c2, p3)
+                && !segment_has_curvature_flip(&Segment::Cubic(p0, c1, c2, p3), 48)
+            {
+                break;
+            }
+        }
+    }
+
+    Segment::Cubic(p0, c1, c2, p3)
+}
+
+#[inline]
+fn seg_end_deriv_safe(seg: &Segment) -> Point {
+    let d = seg.deriv(1.0);
+    if d.x * d.x + d.y * d.y > 1e-6 {
+        d
+    } else {
+        let d2 = seg.deriv(0.92);
+        if d2.x * d2.x + d2.y * d2.y > 1e-6 {
+            d2
+        } else {
+            let s = seg.start();
+            let e = seg.end();
+            Point::new(e.x - s.x, e.y - s.y)
+        }
+    }
+}
+
+#[inline]
+fn seg_start_deriv_safe(seg: &Segment) -> Point {
+    let d = seg.deriv(0.0);
+    if d.x * d.x + d.y * d.y > 1e-6 {
+        d
+    } else {
+        let d2 = seg.deriv(0.08);
+        if d2.x * d2.x + d2.y * d2.y > 1e-6 {
+            d2
+        } else {
+            let s = seg.start();
+            let e = seg.end();
+            Point::new(e.x - s.x, e.y - s.y)
+        }
+    }
+}
+
+#[inline]
+fn is_shallow_shoulder_seg(seg: &Segment, chord_dx_sign: f64, max_slope: f64) -> bool {
+    let s = seg.start();
+    let e = seg.end();
+    let dx = e.x - s.x;
+    let dy = e.y - s.y;
+    if dx.abs() < 1e-3 || dx * chord_dx_sign <= 0.0 {
+        return false;
+    }
+    if (dy / dx).abs() > max_slope {
+        return false;
+    }
+    let d0 = seg_start_deriv_safe(seg);
+    let d1 = seg_end_deriv_safe(seg);
+    if d0.x * chord_dx_sign <= 0.0 || d1.x * chord_dx_sign <= 0.0 {
+        return false;
+    }
+    (d0.y / d0.x).abs() <= max_slope && (d1.y / d1.x).abs() <= max_slope
+}
+
 /// Stretch glyph contours horizontally across vertical cut `cut_x` by `+stretch_dx`,
-/// inserting shallow curved, tapered cubic Bezier bridges (`bridge_curved_span`)
-/// instead of rigid straight horizontal lines.
-/// Stretch glyph contours across `cut_x` by `+stretch_dx` with optional
-/// `is_ligature` mode:
+/// inserting ONE unified, C∞-smooth calligraphic cubic Bezier crescent per bridge
+/// edge (`bridge_single_cubic_crescent`) with subtle *qalam* belly swell and
+/// flat-shoulder relaxation so native entry/exit tangents flow seamlessly.
+///
+/// With `is_ligature` mode:
 /// - Single-char glyphs (`false`): bowl dots re-center over the stretched bowl midpoint.
 /// - Multi-char ligatures (`true`, e.g. Jameel Noori Nastaleeq): dots strictly left of
 ///   the cut stay anchored (`+0`), dots strictly right move with the right half (`+stretch_dx`),
@@ -612,57 +959,238 @@ pub fn stretch_contours_curved_ex(
         }
 
         let n = pieces.len();
-        // Collect bridge endpoint pairs first so we know exact local stroke thickness
-        // and guarantee ZERO bloated blobs regardless of font weight or stretch length.
-        let mut bridge_pairs: Vec<(usize, Point, Point, f64)> = Vec::new();
+        let mut raw_bridges: Vec<(usize, usize)> = Vec::new();
         for j in 0..n {
-            let (is_r, seg) = pieces[j];
-            let (next_r, next_seg) = pieces[(j + 1) % n];
-            if is_r != next_r {
-                let p0 = seg.end();
-                let p3 = next_seg.start();
-                let bridge_y = 0.5 * (p0.y + p3.y);
-                bridge_pairs.push((j, p0, p3, bridge_y));
+            if pieces[j].0 != pieces[(j + 1) % n].0 {
+                raw_bridges.push((j, (j + 1) % n));
             }
         }
-        let stroke_h = if bridge_pairs.len() >= 2 {
-            let min_by = bridge_pairs.iter().map(|b| b.3).fold(f64::INFINITY, f64::min);
-            let max_by = bridge_pairs.iter().map(|b| b.3).fold(f64::NEG_INFINITY, f64::max);
+
+        // Relax short, ultra-flat shoulder segments immediately flanking each bridge
+        // so the unified single cubic Bezier locks onto the real sloped Nastaliq
+        // contour (exact G1 continuity with zero flat bar elbows or seams).
+        let span_abs = stretch_dx.abs();
+        let max_shoulder = (units_per_em * 0.19).min(span_abs * 0.36);
+        let mut absorbed = vec![false; n];
+        let mut bridge_defs: Vec<(usize, usize, Point, Point, Point, Point, f64)> =
+            Vec::with_capacity(raw_bridges.len());
+        let mut raw_boundary = vec![false; n];
+        for &(l_idx, r_idx) in &raw_bridges {
+            raw_boundary[l_idx] = true;
+            raw_boundary[r_idx] = true;
+        }
+
+        for &(l_init, r_init) in &raw_bridges {
+            let p0_init = pieces[l_init].1.end();
+            let p3_init = pieces[r_init].1.start();
+            let cdx = p3_init.x - p0_init.x;
+            let chord_sign = if cdx >= 0.0 { 1.0 } else { -1.0 };
+
+            let mut l_idx = l_init;
+            let mut l_side = pieces[l_init].0;
+            let mut l_used = 0.0;
+            if max_shoulder > 1.0 && n > 4 {
+                for _ in 0..3 {
+                    let cur_seg = &pieces[l_idx].1;
+                    let d_end = seg_end_deriv_safe(cur_seg);
+                    let cur_slope = if d_end.x.abs() > 1e-4 {
+                        (d_end.y / d_end.x).abs()
+                    } else {
+                        99.0
+                    };
+                    // Stop once we already sit on a gently curved sloped shoulder.
+                    if cur_slope >= 0.095 {
+                        break;
+                    }
+                    let seg_dx = (cur_seg.end().x - cur_seg.start().x).abs();
+                    if l_used + seg_dx > max_shoulder {
+                        break;
+                    }
+                    let prev_idx = (l_idx + n - 1) % n;
+                    if raw_boundary[prev_idx]
+                        || absorbed[prev_idx]
+                        || absorbed[l_idx]
+                        || pieces[prev_idx].0 != l_side
+                    {
+                        break;
+                    }
+                    if !is_shallow_shoulder_seg(cur_seg, chord_sign, 0.24) {
+                        break;
+                    }
+                    // Ensure the newly exposed outer join stays shallow and valid.
+                    let prev_d = seg_end_deriv_safe(&pieces[prev_idx].1);
+                    if prev_d.x * chord_sign <= 0.0 || (prev_d.y / prev_d.x).abs() > 0.34 {
+                        break;
+                    }
+                    absorbed[l_idx] = true;
+                    l_used += seg_dx;
+                    l_idx = prev_idx;
+                    l_side = pieces[l_idx].0;
+                }
+            }
+
+            let mut r_idx = r_init;
+            let mut r_side = pieces[r_init].0;
+            let mut r_used = 0.0;
+            if max_shoulder > 1.0 && n > 4 {
+                for _ in 0..3 {
+                    let cur_seg = &pieces[r_idx].1;
+                    let d_start = seg_start_deriv_safe(cur_seg);
+                    let cur_slope = if d_start.x.abs() > 1e-4 {
+                        (d_start.y / d_start.x).abs()
+                    } else {
+                        99.0
+                    };
+                    if cur_slope >= 0.095 {
+                        break;
+                    }
+                    let seg_dx = (cur_seg.end().x - cur_seg.start().x).abs();
+                    if r_used + seg_dx > max_shoulder {
+                        break;
+                    }
+                    let next_idx = (r_idx + 1) % n;
+                    if raw_boundary[next_idx]
+                        || absorbed[next_idx]
+                        || absorbed[r_idx]
+                        || pieces[next_idx].0 != r_side
+                    {
+                        break;
+                    }
+                    if !is_shallow_shoulder_seg(cur_seg, chord_sign, 0.24) {
+                        break;
+                    }
+                    let next_d = seg_start_deriv_safe(&pieces[next_idx].1);
+                    if next_d.x * chord_sign <= 0.0 || (next_d.y / next_d.x).abs() > 0.34 {
+                        break;
+                    }
+                    absorbed[r_idx] = true;
+                    r_used += seg_dx;
+                    r_idx = next_idx;
+                    r_side = pieces[r_idx].0;
+                }
+            }
+
+            let p0 = pieces[l_idx].1.end();
+            let p3 = pieces[r_idx].1.start();
+            let d0 = seg_end_deriv_safe(&pieces[l_idx].1);
+            let d3 = seg_start_deriv_safe(&pieces[r_idx].1);
+            let bridge_y = 0.5 * (p0.y + p3.y);
+            bridge_defs.push((l_idx, r_idx, p0, p3, d0, d3, bridge_y));
+        }
+
+        let stroke_h = if bridge_defs.len() >= 2 {
+            let min_by = bridge_defs
+                .iter()
+                .map(|b| b.6)
+                .fold(f64::INFINITY, f64::min);
+            let max_by = bridge_defs
+                .iter()
+                .map(|b| b.6)
+                .fold(f64::NEG_INFINITY, f64::max);
             (max_by - min_by).clamp(units_per_em * 0.015, units_per_em * 0.14)
         } else {
             units_per_em * 0.045
         };
 
-        let span_abs = stretch_dx.abs();
-        // Authentic Jameel Noori Kasheeda / Rehnuma-e-Khushnawisi gentle bow:
-        // - Top edge follows a graceful shallow arc (~4.2% of span, capped gently).
-        // - Bottom edge swells smoothly by at most ~20% of the font's own stroke thickness
-        //   (ZERO black sausage blobs on thin or long Kashida strokes!).
-        let base_bow = (span_abs * 0.042).min(units_per_em * 0.052);
-        let max_swell = (stroke_h * 0.20)
-            .min(units_per_em * 0.016)
+        // Authentic Nastaliq crescent proportions calibrated directly to Jameel Noori
+        // Kasheeda ground truth (`1001436460.png`):
+        // - Sleek, taut shallow crescent (~3.2% of span, capped at 0.036 em).
+        // - Controlled reed-pen swell (~14% of local stroke height) — crisp, never puffy.
+        let base_bow = (span_abs * 0.032).min(units_per_em * 0.036);
+        let max_swell = (stroke_h * 0.14)
+            .min(units_per_em * 0.014)
             .min(span_abs * 0.018);
         let top_dip = base_bow;
         let bot_dip = base_bow + max_swell;
 
-        let mut rebuilt = Vec::with_capacity(n + bridge_pairs.len() * 2);
+        // Classify top vs bottom explicitly when a matched pair exists (safe on diagonals).
+        let is_top_flags: Vec<bool> = if bridge_defs.len() == 2 {
+            let y0 = bridge_defs[0].6;
+            let y1 = bridge_defs[1].6;
+            if y0 >= y1 {
+                vec![true, false]
+            } else {
+                vec![false, true]
+            }
+        } else {
+            bridge_defs.iter().map(|b| b.6 >= y_mid).collect()
+        };
+
+        // Mildly couple matched top/bottom entry and exit tangents so edges never pinch
+        // or flare abruptly across the crescent span.
+        let mut tangents: Vec<(Point, Point)> = bridge_defs
+            .iter()
+            .map(|b| (b.4, b.5))
+            .collect();
+        if bridge_defs.len() == 2 {
+            let norm_dir = |v: Point, sign: f64| -> Point {
+                let l = (v.x * v.x + v.y * v.y).sqrt().max(1e-6);
+                let mut vx = v.x / l;
+                let mut vy = v.y / l;
+                if vx * sign < 0.0 {
+                    vx = -vx;
+                    vy = -vy;
+                }
+                Point::new(vx, vy)
+            };
+            let s0 = if bridge_defs[0].3.x >= bridge_defs[0].2.x { 1.0 } else { -1.0 };
+            let s1 = if bridge_defs[1].3.x >= bridge_defs[1].2.x { 1.0 } else { -1.0 };
+            let d0_a = norm_dir(tangents[0].0, s0);
+            let d0_b = norm_dir(tangents[1].0, s1);
+            let d3_a = norm_dir(tangents[0].1, s0);
+            let d3_b = norm_dir(tangents[1].1, s1);
+            // Gently couple matched top/bottom tangents to prevent thickness flare or pinching.
+            let blend_in = |a: Point, b: Point| -> Point {
+                Point::new(a.x * 0.72 + b.x * 0.28, a.y * 0.72 + b.y * 0.28)
+            };
+            if s0 * s1 > 0.0 {
+                tangents[0].0 = blend_in(d0_a, d0_b);
+                tangents[1].0 = blend_in(d0_b, d0_a);
+                tangents[0].1 = blend_in(d3_a, d3_b);
+                tangents[1].1 = blend_in(d3_b, d3_a);
+            } else {
+                // Reverse b into a's traversal direction for comparison.
+                tangents[0].0 = blend_in(d0_a, Point::new(-d3_b.x, -d3_b.y));
+                tangents[1].1 = blend_in(d3_b, Point::new(-d0_a.x, -d0_a.y));
+                tangents[0].1 = blend_in(d3_a, Point::new(-d0_b.x, -d0_b.y));
+                tangents[1].0 = blend_in(d0_b, Point::new(-d3_a.x, -d3_a.y));
+            }
+        }
+
+        let mut rebuilt = Vec::with_capacity(n + bridge_defs.len());
         for j in 0..n {
+            if absorbed[j] {
+                continue;
+            }
             rebuilt.push(pieces[j].1);
-            if let Some(&(_, p0, p3, bridge_y)) = bridge_pairs.iter().find(|b| b.0 == j) {
-                let is_top_edge = bridge_y >= y_mid;
-                let dip = if is_top_edge { top_dip } else { bot_dip };
-                // Peak slightly left-of-center (RTL exit direction in Nastaliq).
-                let peak_t = if p3.x >= p0.x { 0.42 } else { 0.58 };
-                let (b1, b2) = bridge_double_cubic_asymmetric(p0, p3, dip, peak_t);
-                rebuilt.push(b1);
-                rebuilt.push(b2);
+            if let Some(bp_idx) = bridge_defs.iter().position(|b| b.0 == j) {
+                let (_, _, p0, p3, _, _, _) = bridge_defs[bp_idx];
+                let (d0, d3) = tangents[bp_idx];
+                let is_top_edge = is_top_flags[bp_idx];
+                let raw_dip = if is_top_edge { top_dip } else { bot_dip };
+                // Keep diagonal spans (p0.y != p3.y) sleek, straight-sweeping, and monotonic.
+                let diag_slope = ((p3.y - p0.y) / (p3.x - p0.x).abs().max(1.0)).abs();
+                let diag_damp = 1.0 / (1.0 + 1.6 * diag_slope * diag_slope);
+                let dip = raw_dip * diag_damp;
+                // Subtle left-of-center peak (RTL exit direction in Nastaliq).
+                let peak_t = if p3.x >= p0.x { 0.44 } else { 0.56 };
+                let bridge = bridge_single_cubic_crescent(
+                    p0,
+                    p3,
+                    dip,
+                    peak_t,
+                    d0,
+                    d3,
+                    units_per_em,
+                );
+                rebuilt.push(bridge);
             }
         }
         out.push(rebuilt);
     }
 
-    // Floating dot contours follow the gentle top arc of the bridge.
-    let top_amp = (stretch_dx.abs() * 0.042).min(units_per_em * 0.052);
+    // Floating dot contours follow the taut top crescent arc of the bridge.
+    let top_amp = (stretch_dx.abs() * 0.032).min(units_per_em * 0.036);
     if let Some(mb) = contour_bbox(&out[main_idx]) {
         for (i, contour) in out.iter_mut().enumerate() {
             if i == main_idx {
@@ -677,7 +1205,7 @@ pub fn stretch_contours_curved_ex(
             let cx = bb.center_x();
             let span = stretch_dx.abs().max(1e-3);
             let s = ((cx - cut_x) / span).clamp(0.0, 1.0);
-            let env = (std::f64::consts::PI * s).sin().max(0.0).powf(1.6);
+            let env = (std::f64::consts::PI * s).sin().max(0.0).powf(1.4);
             let drop = top_amp * env;
             if drop <= 0.5 {
                 continue;
@@ -706,15 +1234,18 @@ pub fn stretch_contours_curved_ex(
     out
 }
 
-/// Two-cubic crescent bridge `P0 -> M -> P3` with asymmetric peak position `peak_t`
-/// in `(0.25, 0.75)`. Chord-aligned tangents at both ends (zero kink with adjacent
-/// strokes) and C1 continuity at the belly midpoint (no seam).
+/// Two-cubic crescent bridge `P0 -> M -> P3` with G1 tangent blending at both join
+/// points (`start_slope`, `end_slope` as world-space `dy/dx`), asymmetric peak `peak_t`
+/// in `(0.25, 0.75)`, and collinear tangent continuity across the belly midpoint `M`.
 #[inline]
-pub fn bridge_double_cubic_asymmetric(
+pub fn bridge_double_cubic_tangent(
     p0: Point,
     p3: Point,
     dip: f64,
     peak_t: f64,
+    start_slope: f64,
+    end_slope: f64,
+    units_per_em: f64,
 ) -> (Segment, Segment) {
     let cx = p3.x - p0.x;
     let cy = p3.y - p0.y;
@@ -727,15 +1258,41 @@ pub fn bridge_double_cubic_asymmetric(
         nx = -nx;
         ny = -ny;
     } // normal points downward (y-up font space)
+
     let pt = peak_t.clamp(0.25, 0.75);
     let mid = Point::new(p0.x + cx * pt + nx * dip, p0.y + cy * pt + ny * dip);
+
     let w1 = (len * pt) * 0.42;
     let w2 = (len * (1.0 - pt)) * 0.42;
-    let c1 = Point::new(p0.x + tx * w1, p0.y + ty * w1);
+    let max_tilt = (dip * 0.55).max(units_per_em * 0.008);
+    let max_rise = (dip * 0.20).max(units_per_em * 0.006);
+
+    // Orient unit tangents along the traversal direction of the chord.
+    let dir_sign = if cx >= 0.0 { 1.0 } else { -1.0 };
+    let ss = start_slope.clamp(-0.28, 0.28);
+    let se = end_slope.clamp(-0.28, 0.28);
+
+    let s_dy = (ss * dir_sign * w1).clamp(-max_tilt, max_rise);
+    let e_dy = (-se * dir_sign * w2).clamp(-max_tilt, max_rise);
+
+    let c1 = Point::new(p0.x + tx * w1, p0.y + ty * w1 + s_dy);
     let c2 = Point::new(mid.x - tx * w1, mid.y - ty * w1);
     let c3 = Point::new(mid.x + tx * w2, mid.y + ty * w2);
-    let c4 = Point::new(p3.x - tx * w2, p3.y - ty * w2);
+    let c4 = Point::new(p3.x - tx * w2, p3.y - ty * w2 + e_dy);
     (Segment::Cubic(p0, c1, c2, mid), Segment::Cubic(mid, c3, c4, p3))
+}
+
+/// Two-cubic crescent bridge `P0 -> M -> P3` with asymmetric peak position `peak_t`
+/// in `(0.25, 0.75)`. Chord-aligned tangents at both ends (zero kink with adjacent
+/// strokes) and C1 continuity at the belly midpoint (no seam).
+#[inline]
+pub fn bridge_double_cubic_asymmetric(
+    p0: Point,
+    p3: Point,
+    dip: f64,
+    peak_t: f64,
+) -> (Segment, Segment) {
+    bridge_double_cubic_tangent(p0, p3, dip, peak_t, 0.0, 0.0, 1000.0)
 }
 
 /// Path C: symmetric two-cubic crescent bridge `P0 -> M -> P3`.

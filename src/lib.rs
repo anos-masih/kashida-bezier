@@ -1,4 +1,4 @@
-//! # kashida-bezier (v2.0.0)
+//! # kashida-bezier (v2.2.0)
 //!
 //! Hybrid Urdu, Nastaliq, Arabic, and Persian Kashida justification engine in pure Rust:
 //! 1. **OpenType `jalt` / `swsh` alternates** (per-word byte-range activation — e.g. **Gulzar**).
@@ -23,7 +23,7 @@ pub mod tables;
 
 pub use geometry::{
     bridge_curved_span, bridge_curved_span_tangent, bridge_double_cubic,
-    bridge_double_cubic_asymmetric,
+    bridge_double_cubic_asymmetric, bridge_double_cubic_tangent, bridge_single_cubic_crescent,
 };
 pub use justify::{
     justify_line_v2, justify_line_with_face, AppliedStrategy, JustifyOptions, LineJustifyResult,
