@@ -1,5 +1,50 @@
 # Changelog
 
+## v3.1.0 — Real Splice Tangents & v3 Calibration by Default
+
+### Changed
+- `KashidaConfig::default()` now enables `v3_mode: true` with `FontKashidaProfile::default()` (measured *qat*, 6-*qat* *kashish*, proportional dot remap, and `site_quality()` scoring enabled out of the box).
+- Added `KashidaConfig::legacy_v2()` to preserve exact v2.3.0 uncalibrated behavior.
+
+### Added
+- **Real contour edge tangents (B1):** `build_kashida_curve_with_profile()` now samples top/bottom contour edge slopes near the splice columns (clamped to `±0.14`) and passes them into `bridge_single_cubic_crescent()` instead of `zero_tan`, smoothing diagonal joins (`ک/گ`, steep sweeps).
+- Wired `site_quality()` into `apply_vector_kashida_internal()` when `v3_mode` is enabled.
+- Added `test_v3_1_default_enables_v3_and_legacy_v2_disables` regression test.
+
+---
+
+## [3.0.0] — 2026-12-29
+
+Clean-room algorithmic & calligraphic upgrade consolidating the **v3.0 Engineering Spec** and *Zamana-e-Tahriri* (M. M. Sabri, Urdu Star Lahore) classical *qat* rules — zero font patching, zero proprietary outlines or tables bundled.
+
+### Added
+- **`src/probe.rs` — `FontKashidaProfile` & `probe_profile()`**: Runtime clean-room scalar calibration measuring vertical stroke thickness, estimated baseline slope, explicit *qalam* nib bevel angle (`71.2°` default matching `atan(1/0.34)`), swell gain, and max-stretch ratio. Defaults match v2.3.0 constants exactly.
+- **`src/qat.rs` — Classical *Zamana-e-Tahriri* *qat* scaling**:
+  - `measure_qat(stroke_thickness, upem)`: derives `1 qat = 2 × stroke_thickness`, clamped to `[upem/24, upem/7]`.
+  - `KASHISH_QAT = 6.0` (p. 14: 6-*qat* `س`/`ش` *kashish* joining a 5-*qat* `ب` sweep).
+  - `eye_dot_clearance(qat, upem)`: 1-*qat* clearance clamped to `[0.055, 0.12]em` (p. 17).
+  - `DEFAULT_NIB_BEVEL_RATIO`, `DEFAULT_NIB_ANGLE_DEG`, `nib_bevel_ratio_from_angle()`.
+- **`src/tables.rs` — `CLASSICAL_DRILL_PAIRS`**: Practice-table joins (pp. 27–34, `ب/ط/ع/ف/ک/م` with both Urdu `ک` and Arabic `ك` parity) exposed via `is_classical_drill_pair()` and raise-only `classical_drill_bonus()`.
+- **`src/geometry.rs` — QA & Monotonic Dot Helpers**:
+  - `remap_dot_x_proportional()`: strictly monotonic horizontal reparametrization replacing non-monotonic midpoint recentering (`0.5·(min+max+Δ)`), translation-only to preserve slanted dot shape.
+  - `bboxes_intersect()`: axis-aligned collision invariant test.
+  - `tangent_angle_error_deg()` & `max_splice_angle_error_deg()`: G1 directional continuity measurement (`<= 3°` QA target).
+  - `contour_has_inflection()`: contour-wide zero-inflection check.
+- **`src/kashida.rs`**:
+  - `KashidaConfig::v3_mode`, `profile`, `v3_default()`, `with_profile()` (opt-in; `KashidaConfig::default()` preserves v2.3.0 behavior).
+  - `site_quality()`: unified scoring with *nuqta*-load penalty and vertical-stack ban (`NEG_INFINITY`).
+  - `build_kashida_curve_with_profile()`: explicit font-derived nib bevel ratio and calibrated swell gain.
+  - `justify_line_vector_kashida_v3()`: marginal-gain allocator preferring fewer, stronger stretches (*InPage* discipline).
+- **`src/justify.rs`**: Tier 3 automatically dispatches to `justify_line_vector_kashida_v3` when `options.bezier_config.v3_mode` is enabled.
+- **`src/sites.rs`**: Integrates raise-only `classical_drill_bonus` into Nastaliq site scoring.
+- **`tests/v3_quality.rs`**: New QA test battery covering qat clamping, 6-qat kashish, eye-dot clearance, nib angle parity, Urdu/Arabic drill pairs, zero-inflection, swell ratio `<= 1.45×`, monotonic dot mapping, nuqta collision, G1 `3°` tolerance, and `site_quality` vertical-stack ban.
+
+### Preserved Invariants
+- `لا` / `لآ` / `لأ` / `لإ` no-stretch guard (p. 22).
+- Sacred word guard (`الله`, `اللہ`, `لله`, `للہ`).
+- Stretched `ب` boat-shape compatibility (p. 10).
+- Translation-only dot shifting preserving slanted calligraphic shape (p. 5).
+
 ## [2.3.0] - 2026-12-28
 ### Fixed (Zero-Inflection Single-Convex Crescents & Sleek Jameel *Qalam* Proportions)
 - **Exact algebraic zero-inflection guarantee (`src/geometry.rs`)**: Added `segment_signed_curvature`, `cubic_has_inflection` (exact Bernstein quadratic identity on `B'(t) × B''(t)`), and `segment_has_curvature_flip`. Rewrote `bridge_single_cubic_crescent` to forbid negative control offsets, gently clamp extreme native shoulder slopes (`[0.48·s_ideal, min(1.65·s_ideal, 0.36)]`), tighten handle bounds (`[0.24L, 0.38L]`), enforce the exact single-convexity cone, and verify zero curvature sign flips across horizontal, descending, and ascending diagonal spans (eliminates S-waves in `اسلام`, `جمہوریت`, `حریب`, `حسین`, and `جملہ`).

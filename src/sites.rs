@@ -14,7 +14,7 @@ use crate::kashida::{
     accepts_kashida_after, accepts_kashida_before, is_forbidden_kashida_pair, is_sacred_word,
     is_transparent_mark, is_word_break,
 };
-use crate::tables::{bigram_corpus_bonus, is_invalid_seen_kashida_pair, seen_kashish_priority_adj};
+use crate::tables::{bigram_corpus_bonus, classical_drill_bonus, is_invalid_seen_kashida_pair, seen_kashish_priority_adj};
 use raqim_kashida::{builtin_pattern_set, find_kashida_points};
 
 /// Built-in `raqim-kashida` calligraphic pattern style.
@@ -191,6 +191,7 @@ pub fn find_line_kashida_sites(text: &str, style: KashidaScriptStyle) -> Vec<Kas
                 score += seen_kashish_priority_adj(&clean_word, ch, prev_ch, next_ch) * 0.5;
                 if let Some(n) = next_ch {
                     score += bigram_corpus_bonus(ch, n);
+                    score += classical_drill_bonus(ch, n);
                 }
             }
 

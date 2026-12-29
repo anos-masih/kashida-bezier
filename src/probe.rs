@@ -265,3 +265,164 @@ pub fn probe_kashida_capable(font_bytes: &[u8]) -> bool {
         .map(|c| c.supports_tatweel)
         .unwrap_or(false)
 }
+
+/// Per-font scalar calibration profile for clean-room synthetic Bezier Kashida (`v3.0.0`).
+///
+/// Measures ONLY scalar geometric metrics (stroke thickness, baseline slope, nib angle,
+/// swell gain, max-stretch ratio) from standard open shaping — **zero** proprietary glyph
+/// outlines or font tables are extracted or stored.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FontKashidaProfile {
+    /// Measured typical horizontal stroke thickness as a fraction of `units_per_em`.
+    /// Default `1.0 / 28.0` yields `2 × stroke = upem / 14.0` (exact v2.3.0 parity).
+    pub stroke_thickness_em: f64,
+    /// Estimated baseline slope (`dy / dx`) for diagonal Nastaliq cascades (default `0.0`).
+    pub baseline_slope: f64,
+    /// Calligraphic *qalam* nib bevel angle in degrees (default `71.2°` ≈ `atan(1/0.34)`).
+    pub nib_angle_deg: f64,
+    /// Reed-pen belly swell gain relative to stroke thickness (default `0.16`).
+    pub swell_gain: f64,
+    /// Maximum allowed global stretch multiplier (default `1.35`).
+    pub max_stretch_ratio: f64,
+    /// Font's `units_per_em`.
+    pub units_per_em: u16,
+}
+
+impl Default for FontKashidaProfile {
+    fn default() -> Self {
+        Self {
+            stroke_thickness_em: 1.0 / 28.0,
+            baseline_slope: 0.0,
+            nib_angle_deg: crate::qat::DEFAULT_NIB_ANGLE_DEG,
+            swell_gain: 0.16,
+            max_stretch_ratio: 1.35,
+            units_per_em: 1000,
+        }
+    }
+}
+
+impl FontKashidaProfile {
+    /// Compute the font's calibrated *qat* unit in font units via [`crate::qat::measure_qat`].
+    #[inline]
+    pub fn qat_units(&self, units_per_em: f64) -> f64 {
+        crate::qat::measure_qat(self.stroke_thickness_em * units_per_em, units_per_em)
+    }
+
+    /// Compute the explicit *qalam* bevel ratio (`x / y`) from `nib_angle_deg`.
+    #[inline]
+    pub fn nib_bevel_ratio(&self) -> f64 {
+        crate::qat::nib_bevel_ratio_from_angle(self.nib_angle_deg)
+    }
+
+    /// Compute 1-*qat* eye-dot clearance clamped to `[0.055, 0.12] * units_per_em`.
+    #[inline]
+    pub fn eye_clearance(&self, units_per_em: f64) -> f64 {
+        crate::qat::eye_dot_clearance(self.qat_units(units_per_em), units_per_em)
+    }
+}
+
+/// Runtime clean-room calibration probe extracting scalar [`FontKashidaProfile`] metrics
+/// directly from a parsed `rustybuzz::Face`.
+///
+/// Samples vertical stroke slices across a small set of standard Urdu/Arabic base letters
+/// (`ب`, `ت`, `س`, `ا`, `ل`, `م`, `ن`). Never copies outlines or proprietary tables.
+pub fn probe_profile(face: &Face) -> FontKashidaProfile {
+    use crate::geometry::{contour_bbox, OutlineCollector};
+
+    let upem = face.units_per_em().max(1) as f64;
+    let mut profile = FontKashidaProfile {
+        units_per_em: face.units_per_em() as u16,
+        ..FontKashidaProfile::default()
+    };
+
+    const SAMPLE_CHARS: &[char] = &['ب', 'ت', 'س', 'ا', 'ل', 'م', 'ن'];
+    let mut thick_samples: Vec<f64> = Vec::new();
+    let mut slope_samples: Vec<f64> = Vec::new();
+
+    for &ch in SAMPLE_CHARS {
+        let Some(gid) = face.glyph_index(ch) else {
+            continue;
+        };
+        let mut collector = OutlineCollector::new();
+        if face.outline_glyph(gid, &mut collector).is_none() {
+            continue;
+        }
+        let contours = collector.into_contours();
+        let Some(main) = contours.iter().max_by(|a, b| {
+            let aa = contour_bbox(a).map(|bb| bb.area()).unwrap_or(0.0);
+            let ba = contour_bbox(b).map(|bb| bb.area()).unwrap_or(0.0);
+            aa.partial_cmp(&ba).unwrap_or(std::cmp::Ordering::Equal)
+        }) else {
+            continue;
+        };
+        let Some(bb) = contour_bbox(main) else {
+            continue;
+        };
+        let w = bb.width();
+        let h = bb.height();
+        if w < upem * 0.12 || h <= 0.0 {
+            continue;
+        }
+        // Sample vertical thickness at 40%, 50%, 60% of glyph width.
+        for frac in [0.40_f64, 0.50, 0.60] {
+            let x = bb.min_x + w * frac;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut count = 0usize;
+            for seg in main {
+                for t in seg.solve_x(x) {
+                    let y = seg.eval(t).y;
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    count += 1;
+                }
+            }
+            if count == 2 && min_y < max_y {
+                let thick = (max_y - min_y) / upem;
+                if (0.015..=0.14).contains(&thick) {
+                    thick_samples.push(thick);
+                }
+            }
+        }
+        // Estimate gentle slope from left-to-right mid-heights.
+        let mut ys = Vec::new();
+        for frac in [0.25_f64, 0.75] {
+            let x = bb.min_x + w * frac;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            let mut count = 0usize;
+            for seg in main {
+                for t in seg.solve_x(x) {
+                    let y = seg.eval(t).y;
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                    count += 1;
+                }
+            }
+            if count >= 2 && min_y <= max_y {
+                ys.push(0.5 * (min_y + max_y));
+            }
+        }
+        if ys.len() == 2 {
+            let slope = ((ys[1] - ys[0]) / (w * 0.5)).clamp(-0.35, 0.35);
+            if slope.is_finite() {
+                slope_samples.push(slope);
+            }
+        }
+    }
+
+    if !thick_samples.is_empty() {
+        thick_samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let med_thick = thick_samples[thick_samples.len() / 2];
+        profile.stroke_thickness_em = med_thick.clamp(0.018, 0.11);
+        // Slightly modulate swell gain for ultra-hairline vs heavy fonts while staying within <= 1.45x bound.
+        let weight_norm = ((profile.stroke_thickness_em - 0.025) / 0.065).clamp(0.0, 1.0);
+        profile.swell_gain = 0.12 + 0.08 * weight_norm;
+    }
+    if !slope_samples.is_empty() {
+        slope_samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        profile.baseline_slope = slope_samples[slope_samples.len() / 2];
+    }
+
+    profile
+}

@@ -1430,3 +1430,80 @@ pub fn stretch_contours(
         1000.0,
     )
 }
+
+/// Compute the undirected angle difference in degrees (`0.0..=180.0`) between
+/// two non-zero tangent vectors `d1` and `d2`. Used by v3.0 G1 splice QA checks
+/// (asserting `<= 3.0°` directional continuity error at splice joins).
+#[inline]
+pub fn tangent_angle_error_deg(d1: Point, d2: Point) -> f64 {
+    let m1 = (d1.x * d1.x + d1.y * d1.y).sqrt();
+    let m2 = (d2.x * d2.x + d2.y * d2.y).sqrt();
+    if m1 < 1e-9 || m2 < 1e-9 {
+        return 0.0;
+    }
+    let cos_t = ((d1.x * d2.x + d1.y * d2.y) / (m1 * m2)).clamp(-1.0, 1.0);
+    cos_t.acos().to_degrees()
+}
+
+/// Measure the maximum G1 splice tangent angle error (degrees) across consecutive
+/// smooth segments of a closed contour. Corners (`> 45°`) are excluded so sharp
+/// *qalam* nib caps are not conflated with splice seams.
+pub fn max_splice_angle_error_deg(contour: &[Segment]) -> f64 {
+    if contour.len() < 2 {
+        return 0.0;
+    }
+    let mut max_err = 0.0_f64;
+    for i in 0..contour.len() {
+        let a = &contour[i];
+        let b = &contour[(i + 1) % contour.len()];
+        let d_out = seg_end_deriv_safe(a);
+        let d_in = seg_start_deriv_safe(b);
+        let err = tangent_angle_error_deg(d_out, d_in);
+        if err < 45.0 {
+            max_err = max_err.max(err);
+        }
+    }
+    max_err
+}
+
+/// Returns `true` if any cubic segment in `contour` exhibits an inflection point.
+pub fn contour_has_inflection(contour: &[Segment]) -> bool {
+    contour.iter().any(|seg| match *seg {
+        Segment::Cubic(p0, p1, p2, p3) => cubic_has_inflection(p0, p1, p2, p3),
+        _ => false,
+    })
+}
+
+/// Strictly monotonic proportional horizontal reparametrization for bowl dots
+/// (*nuqtas*) over a stretched glyph contour (`v3.0.0`).
+///
+/// Replaces non-monotonic midpoint recentering (`0.5 * (min + max + Δ)`), which
+/// could reorder dots relative to each other. For a mark originally at `local_x`:
+/// - `u = ((local_x - min_x) / width).clamp(0.0, 1.0)`
+/// - `new_x = local_x + u * stretch_dx`
+/// Because `d(new_x)/d(local_x) = 1 + stretch_dx / width >= 1.0`, relative left-to-right
+/// order is **guaranteed monotonic** while translation-only movement preserves the
+/// slanted calligraphic shape of each *nuqta*.
+#[inline]
+pub fn remap_dot_x_proportional(
+    local_x: f64,
+    min_x: f64,
+    max_x: f64,
+    stretch_dx: f64,
+) -> f64 {
+    let w = (max_x - min_x).max(1e-6);
+    let dx_stretch = stretch_dx.max(0.0);
+    let u = ((local_x - min_x) / w).clamp(0.0, 1.0);
+    local_x + u * dx_stretch
+}
+
+/// Axis-aligned bounding-box intersection check with optional clearance padding `pad`
+/// (used by the v3.0.0 *nuqta* collision invariant).
+#[inline]
+pub fn bboxes_intersect(a: BBox, b: BBox, pad: f64) -> bool {
+    let p = pad.max(0.0);
+    !(a.max_x + p <= b.min_x
+        || b.max_x + p <= a.min_x
+        || a.max_y + p <= b.min_y
+        || b.max_y + p <= a.min_y)
+}

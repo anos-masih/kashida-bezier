@@ -278,14 +278,25 @@ pub fn justify_line_with_face(
         let mut cfg = options.bezier_config.clone();
         cfg.max_stretches_per_word = options.max_synthetic_per_word.max(1);
         let slack = target_width_units.saturating_sub(natural_width);
-        let (_added, stretched) = crate::kashida::justify_line_vector_kashida(
-            face,
-            &mut glyphs,
-            &natural_infos,
-            line_text,
-            slack,
-            &cfg,
-        );
+        let (_added, stretched) = if cfg.v3_mode {
+            crate::kashida::justify_line_vector_kashida_v3(
+                face,
+                &mut glyphs,
+                &natural_infos,
+                line_text,
+                slack,
+                &cfg,
+            )
+        } else {
+            crate::kashida::justify_line_vector_kashida(
+                face,
+                &mut glyphs,
+                &natural_infos,
+                line_text,
+                slack,
+                &cfg,
+            )
+        };
         if stretched > 0 {
             let final_w = total_advance(&glyphs);
             let extra_space = if options.allow_space_fallback && spaces > 0 {

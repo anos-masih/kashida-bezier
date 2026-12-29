@@ -1,6 +1,6 @@
 [package]
 name = "kashida-bezier"
-version = "2.3.0"
+version = "3.1.0"
 edition = "2021"
 authors = ["SafhaSaz Contributors"]
 description = "Hybrid Urdu/Nastaliq/Arabic Kashida justification engine: OpenType jalt/swsh alternates, font-native tatweel with raqim-kashida, and calligraphic Bezier fallback (zero font patching, no proprietary fonts bundled)."

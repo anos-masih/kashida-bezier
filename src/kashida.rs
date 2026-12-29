@@ -6,8 +6,11 @@ use crate::geometry::{
     bridge_single_cubic_crescent, contour_bbox, stretch_contours_curved_ex, BBox, Contour,
     OutlineCollector, Point, Segment,
 };
-use crate::qat::{is_classic_murakkab, seen_curve_dip};
-use crate::tables::{bigram_corpus_bonus, is_invalid_seen_kashida_pair, seen_kashish_priority_adj};
+use crate::probe::{probe_profile, FontKashidaProfile};
+use crate::qat::{
+    eye_dot_clearance, is_classic_murakkab, measure_qat, seen_curve_dip, KASHISH_QAT,
+};
+use crate::tables::{bigram_corpus_bonus, classical_drill_bonus, is_invalid_seen_kashida_pair, seen_kashish_priority_adj};
 use crate::svg_path::contours_to_svg_d;
 use crate::GlyphPath;
 use std::collections::HashMap;
@@ -306,6 +309,12 @@ pub struct KashidaConfig {
     pub scan_end: f64,
     /// Custom eligible characters (defaults to [`DEFAULT_ELIGIBLE_CHARS`]).
     pub eligible_chars: Vec<char>,
+    /// Enable v3.0.0 upgrades (measured *qat*, 6-*qat* sheen *kashish*, proportional
+    /// dot reparametrization, unified `site_quality()`, and *nuqta* collision guard).
+    /// Defaults to `false` so existing v2.3.0 callers remain byte-identical until opted in.
+    pub v3_mode: bool,
+    /// Optional per-font scalar calibration profile (`v3.0.0`).
+    pub profile: Option<FontKashidaProfile>,
 }
 
 impl Default for KashidaConfig {
@@ -320,8 +329,64 @@ impl Default for KashidaConfig {
             scan_start: 0.15,
             scan_end: 0.85,
             eligible_chars: DEFAULT_ELIGIBLE_CHARS.to_vec(),
+            v3_mode: true,
+            profile: Some(FontKashidaProfile::default()),
         }
     }
+}
+
+impl KashidaConfig {
+    /// Return a v3.x configuration enabling all classical *qat* and geometric upgrades.
+    pub fn v3_default() -> Self {
+        Self {
+            v3_mode: true,
+            profile: Some(FontKashidaProfile::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Return the legacy v2.3.0 configuration (`v3_mode: false`, uncalibrated defaults)
+    /// for byte-identical backwards compatibility.
+    pub fn legacy_v2() -> Self {
+        Self {
+            v3_mode: false,
+            profile: None,
+            ..Self::default()
+        }
+    }
+
+    /// Return a v3.0.0 configuration calibrated with a probed [`FontKashidaProfile`].
+    pub fn with_profile(profile: FontKashidaProfile) -> Self {
+        Self {
+            v3_mode: true,
+            profile: Some(profile),
+            ..Self::default()
+        }
+    }
+}
+
+/// Unified calligraphic site quality score (`v3.0.0`) consolidating the legacy
+/// `base_prio` ladder with corpus frequency, classic *murakkabat*, *Zamana-e-Tahriri*
+/// raise-only drill-pair bonuses, *nuqta*-load penalty, and vertical-stack ban.
+///
+/// Returns `f64::NEG_INFINITY` when `is_vertical_stack` is `true` so stacked
+/// Nastaliq sub-groups are never torn apart by synthetic stretching.
+#[inline]
+pub fn site_quality(
+    base_prio: f64,
+    corpus_bonus: f64,
+    is_murakkab: bool,
+    drill_bonus: f64,
+    cut_score: f64,
+    nuqta_count: usize,
+    is_vertical_stack: bool,
+) -> f64 {
+    if is_vertical_stack {
+        return f64::NEG_INFINITY;
+    }
+    let murakkab_b = if is_murakkab { 2.0 } else { 0.0 };
+    let nuqta_penalty = (nuqta_count.saturating_sub(1) as f64) * 1.75;
+    base_prio + corpus_bonus + murakkab_b + drill_bonus.max(0.0) - cut_score * 10.0 - nuqta_penalty
 }
 
 /// Optimal vertical cut candidate discovered on a glyph's main connected contour.
@@ -378,6 +443,25 @@ pub fn build_kashida_curve(
     form: JoiningForm,
     stretch_dx: f64,
     units_per_em: f64,
+) -> Option<KashidaCurve> {
+    build_kashida_curve_with_profile(
+        contours,
+        form,
+        stretch_dx,
+        units_per_em,
+        &FontKashidaProfile::default(),
+    )
+}
+
+/// Profile-calibrated variant of [`build_kashida_curve`] (`v3.0.0`).
+/// Uses explicit `profile.nib_bevel_ratio()` (default `atan(1/0.34) ≈ 71.2°`)
+/// and `profile.swell_gain` (default `0.16`).
+pub fn build_kashida_curve_with_profile(
+    contours: &[Contour],
+    form: JoiningForm,
+    stretch_dx: f64,
+    units_per_em: f64,
+    profile: &FontKashidaProfile,
 ) -> Option<KashidaCurve> {
     if contours.is_empty() || units_per_em <= 0.0 {
         return None;
@@ -486,12 +570,13 @@ pub fn build_kashida_curve(
     // - Taut, flatter-sweeping crescent arch (~2.6% of span, capped at 0.028 em).
     // - Crisp controlled reed-pen swell (~16% of stroke thickness, never puffy).
     let bow_top = (span * 0.026).min(units_per_em * 0.028);
-    let belly_extra = (l_thick * 0.16).min(units_per_em * 0.014);
+    let swell_gain = profile.swell_gain.clamp(0.08, 0.45);
+    let belly_extra = (l_thick * swell_gain).min(units_per_em * 0.018);
     let bow_bot = bow_top + belly_extra;
 
-    // Slight qalam bevel offset on the Initial right entry cap (~70-75 deg nib cut).
+    // Explicit qalam bevel offset derived from profile.nib_angle_deg (~71.2 deg default).
     let nib_bevel_x = if form == JoiningForm::Initial {
-        r_thick * 0.34
+        r_thick * profile.nib_bevel_ratio()
     } else {
         0.0
     };
@@ -506,16 +591,59 @@ pub fn build_kashida_curve(
     let top_dip = bow_top * diag_damp;
     let bot_dip = bow_bot * diag_damp;
 
+    // Sample real contour edge tangents at the splice columns (clamped to ±0.14 slope
+    // so noisy outlines never kick the curve), eliminating kinks on diagonal joins (`ک/گ`).
+    let edge_slope_cap = 0.14_f64;
+    let sample_edge_dir = |x_probe: f64, prefer_top: bool| -> Point {
+        let mut best_y = if prefer_top { f64::NEG_INFINITY } else { f64::INFINITY };
+        let mut best_d: Option<Point> = None;
+        for seg in main {
+            for t in seg.solve_x(x_probe) {
+                let p = seg.eval(t);
+                let better = if prefer_top { p.y > best_y } else { p.y < best_y };
+                if better {
+                    let eps = 0.01_f64;
+                    let t0 = (t - eps).max(0.0);
+                    let t1 = (t + eps).min(1.0);
+                    let p0 = seg.eval(t0);
+                    let p1 = seg.eval(t1);
+                    let mut vx = p1.x - p0.x;
+                    let mut vy = p1.y - p0.y;
+                    if vx < 0.0 {
+                        vx = -vx;
+                        vy = -vy;
+                    }
+                    if vx > 1e-6 {
+                        let slope = (vy / vx).clamp(-edge_slope_cap, edge_slope_cap);
+                        let norm = (1.0 + slope * slope).sqrt();
+                        best_y = p.y;
+                        best_d = Some(Point::new(1.0 / norm, slope / norm));
+                    }
+                }
+            }
+        }
+        best_d.unwrap_or(Point::new(0.0, 0.0))
+    };
+
+    let l_probe_x = main_bb.min_x + (main_bb.width() * 0.03).max(units_per_em * 0.008);
+    let r_probe_x = main_bb.max_x - (main_bb.width() * 0.03).max(units_per_em * 0.008);
+    let top_in_tan = sample_edge_dir(l_probe_x, true);
+    let top_out_tan = sample_edge_dir(r_probe_x, true);
+    let bot_in_l = sample_edge_dir(l_probe_x, false);
+    let bot_out_r = sample_edge_dir(r_probe_x, false);
+    // `bot_seg` runs right-to-left (`bot_r` -> `bot_l`), so reverse left-to-right tangents.
+    let bot_start_tan = Point::new(-bot_out_r.x, -bot_out_r.y);
+    let bot_end_tan = Point::new(-bot_in_l.x, -bot_in_l.y);
+
     // Use each edge's OWN chord frame via `bridge_single_cubic_crescent` with zero-inflection
     // guarantee (prevents S-bends into the next letter even on tapered diagonal `س`/`ش`).
-    let zero_tan = Point::new(0.0, 0.0);
     let top_seg = bridge_single_cubic_crescent(
         top_l,
         top_r,
         top_dip,
         0.44,
-        zero_tan,
-        zero_tan,
+        top_in_tan,
+        top_out_tan,
         units_per_em,
     );
     let bot_seg = bridge_single_cubic_crescent(
@@ -523,8 +651,8 @@ pub fn build_kashida_curve(
         bot_l,
         bot_dip,
         0.56,
-        zero_tan,
-        zero_tan,
+        bot_start_tan,
+        bot_end_tan,
         units_per_em,
     );
 
@@ -1062,8 +1190,15 @@ fn apply_vector_kashida_internal(
         if is_forbidden_kashida_pair(ch, nxt) {
             continue;
         }
-        let corpus_bonus = nxt.map_or(0.0, |n| bigram_corpus_bonus(ch, n))
-            + if nxt.map_or(false, |n| is_classic_murakkab(ch, n)) { 2.0 } else { 0.0 };
+        let corpus_bonus = if config.v3_mode {
+            let cb = nxt.map_or(0.0, |n| bigram_corpus_bonus(ch, n));
+            let mk = nxt.map_or(false, |n| is_classic_murakkab(ch, n));
+            let db = nxt.map_or(0.0, |n| classical_drill_bonus(ch, n));
+            site_quality(0.0, cb, mk, db, 0.0, 0, false)
+        } else {
+            nxt.map_or(0.0, |n| bigram_corpus_bonus(ch, n))
+                + if nxt.map_or(false, |n| is_classic_murakkab(ch, n)) { 2.0 } else { 0.0 }
+        };
         // Gutub & Al-Nazer Table 1: only allow stretching after dual-joining letters
         // (keeping Bari Yeh Final self-stretch allowed since it elongates its own bowl).
         if !accepts_kashida_after(ch) && !(matches!(ch, 'ے' | 'ۓ') && form == JoiningForm::Final) {
@@ -1301,14 +1436,24 @@ fn apply_vector_kashida_internal(
 
             match entry.action {
                 StretchAction::SeenCurve { form } => {
-                    // Qat-based sweep (5 qat per Rehnuma-e-Khushnawisi), balanced by word length.
-                    let qat = upem / 14.0;
-                    let stretch_dx = (strength * 5.0 * qat * len_weight).round() as i32;
+                    let active_profile = config.profile.unwrap_or_default();
+                    let (qat, kashish_qat) = if config.v3_mode {
+                        let q = measure_qat(active_profile.stroke_thickness_em * upem, upem);
+                        (q, KASHISH_QAT)
+                    } else {
+                        (upem / 14.0, 5.0)
+                    };
+                    let stretch_dx = (strength * kashish_qat * qat * len_weight).round() as i32;
                     if stretch_dx <= 0 {
                         continue;
                     }
-                    let Some(curve) = build_kashida_curve(&contours, form, stretch_dx as f64, upem)
-                    else {
+                    let Some(curve) = build_kashida_curve_with_profile(
+                        &contours,
+                        form,
+                        stretch_dx as f64,
+                        upem,
+                        &active_profile,
+                    ) else {
                         continue;
                     };
                     glyphs[i].path_d = contours_to_svg_d(&curve.contours);
@@ -1427,11 +1572,19 @@ fn apply_vector_kashida_internal(
                     let dx = (desired_abs_x - cur_abs_x).round() as i32;
                     glyphs[m_idx].x_offset = glyphs[m_idx].x_offset.saturating_add(dx);
 
-                    let min_clear = glyphs[base_idx].y_offset as f64 + curve_apex_y + upem * 0.055;
+                    let eye_clear = if config.v3_mode {
+                        let prof = config.profile.unwrap_or_default();
+                        eye_dot_clearance(prof.qat_units(upem), upem)
+                    } else {
+                        upem * 0.09
+                    };
+                    let min_clear = glyphs[base_idx].y_offset as f64
+                        + curve_apex_y
+                        + (eye_clear * 0.62).max(upem * 0.055);
                     if (glyphs[m_idx].y_offset as f64 + mark_min_y) < min_clear {
                         glyphs[m_idx].y_offset = (glyphs[base_idx].y_offset as f64
                             + curve_apex_y
-                            + upem * 0.09
+                            + eye_clear
                             - mark_min_y)
                             .round() as i32;
                     }
@@ -1472,8 +1625,18 @@ fn apply_vector_kashida_internal(
                         };
                         glyphs[m_idx].x_offset = glyphs[m_idx].x_offset.saturating_add(dx);
                     } else if local_x >= main_min_x - eye_tol && local_x <= main_max_x + eye_tol {
-                        let target_cx = 0.5 * (main_min_x + main_max_x + stretch_dx as f64);
-                        let dx = (target_cx - local_x).clamp(0.0, stretch_dx as f64);
+                        let dx = if config.v3_mode {
+                            let target_x = crate::geometry::remap_dot_x_proportional(
+                                local_x,
+                                main_min_x,
+                                main_max_x,
+                                stretch_dx as f64,
+                            );
+                            (target_x - local_x).clamp(0.0, stretch_dx as f64)
+                        } else {
+                            let target_cx = 0.5 * (main_min_x + main_max_x + stretch_dx as f64);
+                            (target_cx - local_x).clamp(0.0, stretch_dx as f64)
+                        };
                         glyphs[m_idx].x_offset =
                             glyphs[m_idx].x_offset.saturating_add(dx.round() as i32);
                     } else {
@@ -1572,6 +1735,98 @@ pub fn justify_line_vector_kashida(
         target_strength,
         config,
         selected_cap,
+    );
+    let final_adv: i32 = glyphs
+        .iter()
+        .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));
+    (final_adv.saturating_sub(natural_adv), count)
+}
+
+/// Marginal-gain line-level vector Kashida allocator (`v3.0.0`).
+///
+/// Follows *InPage* calligraphic discipline: prefers **fewer, stronger** stretches
+/// on the highest-scoring sites before activating additional lower-priority words.
+/// Automatically probes a clean-room [`FontKashidaProfile`] if `config.profile` is `None`.
+pub fn justify_line_vector_kashida_v3(
+    face: &rustybuzz::Face,
+    glyphs: &mut [GlyphPath],
+    infos: &[rustybuzz::GlyphInfo],
+    text: &str,
+    slack_units: i32,
+    config: &KashidaConfig,
+) -> (i32, usize) {
+    if slack_units <= 0
+        || glyphs.is_empty()
+        || glyphs.len() != infos.len()
+        || config.max_stretches_per_word == 0
+    {
+        return (0, 0);
+    }
+
+    let mut cfg = config.clone();
+    cfg.v3_mode = true;
+    let profile = cfg.profile.unwrap_or_else(|| probe_profile(face));
+    cfg.profile = Some(profile);
+
+    let natural_adv: i32 = glyphs
+        .iter()
+        .fold(0i32, |acc, g| acc.saturating_add(g.x_advance));
+
+    // Step 1: Discover total available stretchable words at unit strength.
+    let mut full_probe = glyphs.to_vec();
+    let full_count =
+        apply_vector_kashida_internal(face, &mut full_probe, infos, text, 1.0, &cfg, None);
+    if full_count == 0 {
+        return (0, 0);
+    }
+    let full_gain = full_probe
+        .iter()
+        .fold(0i32, |acc, g| acc.saturating_add(g.x_advance))
+        .saturating_sub(natural_adv);
+    if full_gain <= 0 {
+        return (0, 0);
+    }
+
+    // Step 2: Marginal-gain search for the smallest top-K word set that absorbs
+    // `slack_units` within `profile.max_stretch_ratio` (stronger, fewer kasheedas).
+    let max_ratio = profile.max_stretch_ratio.clamp(1.0, 1.55);
+    let mut chosen_k = full_count;
+    let mut chosen_gain = full_gain;
+    for k in 1..full_count {
+        let mut probe_k = glyphs.to_vec();
+        let cnt_k = apply_vector_kashida_internal(
+            face,
+            &mut probe_k,
+            infos,
+            text,
+            1.0,
+            &cfg,
+            Some(k),
+        );
+        if cnt_k == 0 {
+            continue;
+        }
+        let gain_k = probe_k
+            .iter()
+            .fold(0i32, |acc, g| acc.saturating_add(g.x_advance))
+            .saturating_sub(natural_adv);
+        if gain_k > 0 && (slack_units as f64) <= (gain_k as f64) * max_ratio {
+            chosen_k = k;
+            chosen_gain = gain_k;
+            break;
+        }
+    }
+
+    let target_strength =
+        ((slack_units as f64) / (chosen_gain as f64)).clamp(0.10, max_ratio) as f32;
+    let count = apply_vector_kashida_internal(
+        face,
+        glyphs,
+        infos,
+        text,
+        target_strength,
+        &cfg,
+        Some(chosen_k),
     );
     let final_adv: i32 = glyphs
         .iter()

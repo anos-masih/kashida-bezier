@@ -105,3 +105,51 @@ pub fn seen_kashish_priority_adj(
 
     adj
 }
+
+/// Classical *Zamana-e-Tahriri* (M. M. Sabri, pp. 27–34) kasheeda drill-table pairs
+/// covering `ب`/`ط`/`ع`/`ف`/`ک`/`م` joins (both Urdu `ک` and Arabic `ك` variants).
+///
+/// Used as a **raise-only** site-priority bonus (never lowers an existing site's score).
+pub const CLASSICAL_DRILL_PAIRS: &[(&str, &str)] = &[
+    // ب joins
+    ("ب", "ا"), ("ب", "ب"), ("ب", "ت"), ("ب", "ث"), ("ب", "س"), ("ب", "ص"),
+    ("ب", "ط"), ("ب", "ف"), ("ب", "ق"), ("ب", "ک"), ("ب", "ك"), ("ب", "ل"),
+    ("ب", "م"), ("ب", "ن"),
+    // ط joins
+    ("ط", "ا"), ("ط", "ب"), ("ط", "ت"), ("ط", "ف"), ("ط", "ک"), ("ط", "ك"),
+    ("ط", "ل"), ("ط", "م"),
+    // ع joins
+    ("ع", "ا"), ("ع", "ب"), ("ع", "ت"), ("ع", "س"), ("ع", "ف"), ("ع", "ک"),
+    ("ع", "ك"), ("ع", "ل"), ("ع", "م"),
+    // ف joins
+    ("ف", "ا"), ("ف", "ب"), ("ف", "ت"), ("ف", "س"), ("ف", "ف"), ("ف", "ک"),
+    ("ف", "ك"), ("ف", "ل"), ("ف", "م"),
+    // ک / ك joins (Urdu + Arabic parity)
+    ("ک", "ا"), ("ک", "ب"), ("ک", "ت"), ("ک", "ف"), ("ک", "ک"), ("ک", "ل"), ("ک", "م"),
+    ("ك", "ا"), ("ك", "ب"), ("ك", "ت"), ("ك", "ف"), ("ك", "ك"), ("ك", "ل"), ("ك", "م"),
+    // م joins
+    ("م", "ا"), ("م", "ب"), ("م", "ت"), ("م", "س"), ("م", "ف"), ("م", "ک"),
+    ("م", "ك"), ("م", "ل"), ("م", "م"),
+];
+
+/// Returns `true` if `(a, b)` appears in [`CLASSICAL_DRILL_PAIRS`].
+#[inline]
+pub fn is_classical_drill_pair(a: char, b: char) -> bool {
+    let mut ab = [0u8; 4];
+    let mut bb = [0u8; 4];
+    let a_s = a.encode_utf8(&mut ab);
+    let b_s = b.encode_utf8(&mut bb);
+    CLASSICAL_DRILL_PAIRS
+        .iter()
+        .any(|&(pa, pb)| pa == a_s && pb == b_s)
+}
+
+/// Raise-only priority bonus (`+2.5` or `0.0`) for *Zamana-e-Tahriri* drill pairs.
+#[inline]
+pub fn classical_drill_bonus(a: char, b: char) -> f64 {
+    if is_classical_drill_pair(a, b) {
+        2.5
+    } else {
+        0.0
+    }
+}

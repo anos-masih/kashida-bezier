@@ -101,3 +101,46 @@ pub fn is_classic_murakkab(a: char, b: char) -> bool {
         .iter()
         .any(|&(pa, pb)| pa == a_s && pb == b_s)
 }
+
+/// Classical *Zamana-e-Tahriri* (M. M. Sabri, p. 14) *kashish* length in *qat*:
+/// `س`/`ش` *kashish* spans 6 *qat* joining a 5-*qat* `ب` sweep.
+pub const KASHISH_QAT: f64 = 6.0;
+
+/// Default classical Nastaliq *qalam* bevel ratio (`x / y` on entry cap).
+/// Note: `atan(1 / 0.34) ≈ 71.2°`, matching the classical 70°–75° *qalam* cut.
+pub const DEFAULT_NIB_BEVEL_RATIO: f64 = 0.34;
+pub const DEFAULT_NIB_ANGLE_DEG: f64 = 71.2159;
+
+/// Convert a *qalam* nib cut angle (degrees from horizontal) into bevel ratio `x / y`.
+#[inline]
+pub fn nib_bevel_ratio_from_angle(angle_deg: f64) -> f64 {
+    let rad = angle_deg.clamp(55.0, 89.0).to_radians();
+    (1.0 / rad.tan()).clamp(0.0, 0.70)
+}
+
+/// Measure one calligraphic *qat* from the font's own stroke thickness
+/// (*Zamana-e-Tahriri* rule: "nib = 1 qat, stroke = نصف قط", so `1 qat = 2 × stroke`).
+/// Clamped to `[upem / 24, upem / 7]` so both hairline (Noto Nastaliq) and heavy
+/// (Jameel Noori) fonts scale gracefully. Falls back to `qat_unit(units_per_em)`
+/// when `stroke_thickness <= 0.0`.
+#[inline]
+pub fn measure_qat(stroke_thickness: f64, units_per_em: f64) -> f64 {
+    if units_per_em <= 0.0 {
+        return 1.0;
+    }
+    let min_q = units_per_em / 24.0;
+    let max_q = units_per_em / 7.0;
+    if !stroke_thickness.is_finite() || stroke_thickness <= 0.0 {
+        return qat_unit(units_per_em).clamp(min_q, max_q);
+    }
+    (2.0 * stroke_thickness).clamp(min_q, max_q)
+}
+
+/// Eye-dot / mark clearance above the baseline curve (*Zamana-e-Tahriri*, p. 17:
+/// 1 *qat* clearance between `ف` loop head and adjacent mark/kasra).
+/// Clamped to `[0.055, 0.12] * units_per_em`.
+#[inline]
+pub fn eye_dot_clearance(qat: f64, units_per_em: f64) -> f64 {
+    let upem = units_per_em.max(1.0);
+    qat.clamp(upem * 0.055, upem * 0.12)
+}

@@ -1,4 +1,4 @@
-# kashida-bezier (v2.3.0)
+# kashida-bezier (v2.0.0)
 
 Hybrid **Urdu, Nastaliq, Arabic, and Persian Kashida justification engine** written in pure Rust for Linux/desktop publishing (SafhaSaz and any HarfBuzz/`rustybuzz` consumer) — **no proprietary fonts bundled, no font patching**.
 
