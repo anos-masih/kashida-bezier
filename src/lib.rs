@@ -1,4 +1,4 @@
-//! # kashida-bezier (v3.1.0)
+//! # kashida-bezier (v3.2.0)
 //!
 //! Hybrid Urdu, Nastaliq, Arabic, and Persian Kashida justification engine in pure Rust:
 //! 1. **OpenType `jalt` / `swsh` alternates** (per-word byte-range activation — e.g. **Gulzar**).

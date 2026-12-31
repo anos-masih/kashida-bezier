@@ -152,3 +152,40 @@ fn test_v3_1_default_enables_v3_and_legacy_v2_disables() {
     assert!(!leg.v3_mode, "legacy_v2() must keep v3_mode disabled");
     assert!(leg.profile.is_none(), "legacy_v2() must keep profile None");
 }
+
+#[test]
+fn test_seen_curve_2048_upem_taut_and_zero_inflection() {
+    use kashida_bezier::kashida::{build_kashida_curve_with_profile, JoiningForm};
+    let upem = 2048.0;
+    let prof = FontKashidaProfile::default();
+    // Representative initial seen contour (width ~520, stroke ~110 units at 2048 upem)
+    let sample = vec![vec![
+        Segment::Line(Point::new(0.0, 120.0), Point::new(520.0, 260.0)),
+        Segment::Line(Point::new(520.0, 260.0), Point::new(520.0, 170.0)),
+        Segment::Line(Point::new(520.0, 170.0), Point::new(0.0, 10.0)),
+        Segment::Line(Point::new(0.0, 10.0), Point::new(0.0, 120.0)),
+    ]];
+    for form in [JoiningForm::Initial, JoiningForm::Medial] {
+        let curve = build_kashida_curve_with_profile(&sample, form, 600.0, upem, &prof)
+            .expect("seen curve must build at 2048 upem");
+        assert_eq!(curve.contours.len(), 1);
+        let c = &curve.contours[0];
+        assert_eq!(c.len(), 4, "seen curve must remain a 4-cubic contour");
+        assert!(
+            !contour_has_inflection(c),
+            "seen curve ({form:?}) must have zero inflections at 2048 upem"
+        );
+        // Check tautness: top segment mid-y must NOT sag wildly below chord midpoint.
+        let top = &c[0];
+        let p0 = top.start();
+        let p3 = top.end();
+        let mid_y = top.eval(0.5).y;
+        let chord_mid_y = 0.5 * (p0.y + p3.y);
+        let sag = chord_mid_y - mid_y;
+        assert!(
+            sag <= upem * 0.055,
+            "seen curve ({form:?}) over-bowed at 2048 upem: sag={sag:.1} > {:.1}",
+            upem * 0.055
+        );
+    }
+}

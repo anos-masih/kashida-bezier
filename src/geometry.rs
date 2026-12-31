@@ -970,7 +970,7 @@ pub fn stretch_contours_curved_ex(
         // so the unified single cubic Bezier locks onto the real sloped Nastaliq
         // contour (exact G1 continuity with zero flat bar elbows or seams).
         let span_abs = stretch_dx.abs();
-        let max_shoulder = (units_per_em * 0.19).min(span_abs * 0.36);
+        let max_shoulder = (units_per_em * 0.48).min(span_abs * 0.495);
         let mut absorbed = vec![false; n];
         let mut bridge_defs: Vec<(usize, usize, Point, Point, Point, Point, f64)> =
             Vec::with_capacity(raw_bridges.len());
@@ -1096,11 +1096,11 @@ pub fn stretch_contours_curved_ex(
         // Kasheeda ground truth (`1001436460.png`):
         // - Sleek, taut shallow crescent (~3.2% of span, capped at 0.036 em).
         // - Controlled reed-pen swell (~14% of local stroke height) — crisp, never puffy.
-        let base_bow = (span_abs * 0.032).min(units_per_em * 0.036);
+        let base_bow = (span_abs * 0.072).clamp(units_per_em * 0.036, units_per_em * 0.082);
         let max_swell = (stroke_h * 0.14)
             .min(units_per_em * 0.014)
             .min(span_abs * 0.018);
-        let top_dip = base_bow;
+        let top_dip = base_bow * 0.88;
         let bot_dip = base_bow + max_swell;
 
         // Classify top vs bottom explicitly when a matched pair exists (safe on diagonals).

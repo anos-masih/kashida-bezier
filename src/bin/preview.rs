@@ -1,4 +1,4 @@
-//! Visual preview & font capability diagnostic CLI for `kashida-bezier` v2.0.0.
+//! Visual preview & font capability diagnostic CLI for `kashida-bezier`.
 //!
 //! Usage:
 //! ```sh
@@ -189,8 +189,9 @@ fn main() {
     }
     body.push_str("</div></section>");
 
+    let ver = env!("CARGO_PKG_VERSION");
     let html = format!(
-        r##"<!DOCTYPE html><html lang="ur"><head><meta charset="utf-8"><title>kashida-bezier v2.0.0 preview</title><style>
+        r##"<!DOCTYPE html><html lang="ur"><head><meta charset="utf-8"><title>kashida-bezier v{ver} preview</title><style>
 body{{font-family:system-ui,sans-serif;background:#f1f5f9;padding:20px;max-width:1180px;margin:0 auto;color:#0f172a}}
 .meta{{background:#e0f2fe;border:1px solid #7dd3fc;border-radius:10px;padding:12px 16px;margin-bottom:16px;font-size:13px;line-height:1.6}}
 .card{{background:#fff;border:1px solid #cbd5e1;border-radius:12px;padding:16px;margin-bottom:16px}}
@@ -201,7 +202,7 @@ h2{{margin:0 0 10px 0;font-size:16px}}
 .grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}}
 .wcell{{border:1px solid #e2e8f0;border-radius:8px;padding:8px;background:#f8fafc}}
 code{{background:#e2e8f0;padding:1px 5px;border-radius:4px;font-size:11px}}
-</style></head><body><h1>kashida-bezier v2.0.0 preview</h1>{body}</body></html>"##
+</style></head><body><h1>kashida-bezier v{ver} preview</h1>{body}</body></html>"##
     );
     fs::write(out_path, html).unwrap_or_else(|e| {
         eprintln!("Failed to write '{out_path}': {e}");

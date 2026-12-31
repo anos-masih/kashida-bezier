@@ -528,22 +528,34 @@ pub fn build_kashida_curve_with_profile(
         }
     };
 
-    // Match the font's real stroke weight instead of forcing a chunky floor that
-    // creates stepped ledges on fine-nib Nastaliq fonts.
-    let l_thick = (ly_top - ly_bot).clamp(units_per_em * 0.028, units_per_em * 0.092);
+    // Match the font's real stroke weight; for high-upem TrueType Nastaliq fonts
+    // (e.g. Beaconhouse 2048 upem) enforce authentic qalam body thickness at thin join tips.
+    let slice_thick = ly_top - ly_bot;
+    let l_thick = if units_per_em >= 1500.0 {
+        slice_thick
+            .max(units_per_em * 0.052)
+            .clamp(units_per_em * 0.048, units_per_em * 0.086)
+    } else {
+        slice_thick.clamp(units_per_em * 0.028, units_per_em * 0.086)
+    };
     let ly_mid = 0.5 * (ly_bot + ly_top);
     let right_raw = (ry_top - ry_bot).max(0.0);
     let r_cap = if form == JoiningForm::Initial {
-        l_thick * 0.50
+        l_thick * 0.72
     } else {
-        l_thick * 0.90
+        l_thick * 1.05
+    };
+    let r_min = if form == JoiningForm::Initial {
+        (l_thick * 0.46).max(units_per_em * 0.028)
+    } else {
+        (l_thick * 0.78).max(units_per_em * 0.036)
     };
     let r_thick = if right_raw > 0.0 {
         right_raw.min(r_cap)
     } else {
-        l_thick * 0.42
+        l_thick * 0.62
     }
-    .clamp(units_per_em * 0.022, r_cap.max(units_per_em * 0.022));
+    .clamp(r_min, r_cap.max(r_min));
 
     // If rx_probe clipped a tall vertical tooth, anchor near the base entry stroke.
     let ry_mid = if right_raw > l_thick * 1.45 {
@@ -557,7 +569,11 @@ pub fn build_kashida_curve_with_profile(
     let span = (rx - lx).max(units_per_em * 0.25);
 
     // Subtle overlap feathers the seam against adjacent glyphs to prevent hairline gaps.
-    let join_overlap = (units_per_em * 0.004).min(l_thick * 0.12);
+    let join_overlap = if form == JoiningForm::Medial {
+        (units_per_em * 0.008).min(l_thick * 0.18)
+    } else {
+        (units_per_em * 0.005).min(l_thick * 0.14)
+    };
     let lx_draw = lx - join_overlap;
     let rx_draw = if form == JoiningForm::Medial {
         rx + join_overlap
@@ -566,12 +582,12 @@ pub fn build_kashida_curve_with_profile(
     };
     let _ = seen_curve_dip;
 
-    // Authentic Jameel Noori Kasheeda proportions (`1001436460.png`):
-    // - Taut, flatter-sweeping crescent arch (~2.6% of span, capped at 0.028 em).
-    // - Crisp controlled reed-pen swell (~16% of stroke thickness, never puffy).
-    let bow_top = (span * 0.026).min(units_per_em * 0.028);
-    let swell_gain = profile.swell_gain.clamp(0.08, 0.45);
-    let belly_extra = (l_thick * swell_gain).min(units_per_em * 0.018);
+    // Upem-invariant taut Nastaliq crescent arch (previously over-bowed 3.4x at 2048 upem):
+    // - Sleek, flowing sweep (~3.4% of span, clamped to [0.014, 0.042] em).
+    // - Crisp controlled reed-pen belly swell (never puffy or banana-shaped).
+    let bow_top = (span * 0.034).clamp(units_per_em * 0.014, units_per_em * 0.042);
+    let swell_gain = profile.swell_gain.clamp(0.08, 0.24);
+    let belly_extra = (l_thick * swell_gain).clamp(units_per_em * 0.008, units_per_em * 0.020);
     let bow_bot = bow_top + belly_extra;
 
     // Explicit qalam bevel offset derived from profile.nib_angle_deg (~71.2 deg default).
@@ -1296,7 +1312,7 @@ fn apply_vector_kashida_internal(
         }
 
         if form == JoiningForm::Initial
-            && (INITIAL_SWEEP_CHARS.contains(&ch) || matches!(ch, 'غ' | 'ج' | 'چ' | 'ح' | 'خ'))
+            && INITIAL_SWEEP_CHARS.contains(&ch)
             && nxt.map_or(false, accepts_kashida_before)
             && !matches!(nxt, Some('و' | 'ی'))
         {
@@ -1327,9 +1343,22 @@ fn apply_vector_kashida_internal(
         // - Blocks invalid `شخ`/`سخ` kashish (`Fan-e-Khushnawisi`, p. 27).
         // - Prefers `ش` kashish when both `س` and `ش` appear in the same word (`شمس`).
         // - Boosts kashish adjacent to tooth letters (`ب/پ/ت/ٹ/ث/ن/ی/ئ`).
+        if matches!(ch, 'ا' | 'آ' | 'أ' | 'إ' | 'ٱ' | 'ء') {
+            continue;
+        }
         if SEEN_CHARS.contains(&ch) {
+            // Only apply SeenCurve before baseline/safe joining letters.
+            let safe_seen_next = nxt.map_or(false, |nc| {
+                matches!(
+                    nc,
+                    'ب' | 'پ' | 'ت' | 'ٹ' | 'ث' | 'ن' | 'ں' | 'ی' | 'ے' | 'ئ'
+                        | 'ر' | 'ڑ' | 'ز' | 'ژ' | 'د' | 'ڈ' | 'ذ' | 'ف' | 'ق'
+                        | 'ل' | 'م' | 'ہ' | 'ھ' | 'س' | 'ش'
+                )
+            });
             if config.enable_seen_curve
                 && matches!(form, JoiningForm::Initial | JoiningForm::Medial)
+                && safe_seen_next
                 && !is_invalid_seen_kashida_pair(ch, nxt)
             {
                 let word_clean = word_texts_clean.get(&word_id).map(String::as_str).unwrap_or("");

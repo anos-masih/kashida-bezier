@@ -414,8 +414,9 @@ fn try_justify_opentype_feature(
         return None;
     }
 
-    let (glyphs, _) = shape_bidi_line_with_features(face, line_text, &active_feats);
+    let (glyphs, _infos) = shape_bidi_line_with_features(face, line_text, &active_feats);
     let final_w = total_advance(&glyphs);
+
     let spaces = count_spaces(line_text);
     let extra_space = if options.allow_space_fallback && spaces > 0 {
         let left = (target_width_units - final_w).max(0);
