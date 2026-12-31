@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.2.0] — 2027-01-01
+
+### Added
+- **`JustifyOptions::force_strategy: Option<KashidaStrategy>`**: Explicit caller-side override to force `NativeTatweel`, `OpenTypeJalt`, `OpenTypeSwsh`, or `SyntheticBezier` when supported by the probed font capability.
+- **`text_with_tatweel` return field**: Returns the `U+0640`-inserted text whenever `AppliedStrategy::NativeTatweel` is selected so downstream editors and PDF/export pipelines can reuse or inspect the exact shaped string.
+
+### Changed
+- Preserved clean **word-wise** kashida rules (removed artificial line-wide 2-word cap) for natural Urdu/Nastaliq justification across multi-word lines.
+- Cleaned release packaging (excluded build `target/` artifacts; `Cargo.toml` version bumped to `3.2.0`).
+
+### Verified
+- Live-tested inside **SafhaSaz** (`~/harfsaz`) against **SafhaSaz Nastaliq** (`OFL-1.1`, 110 custom kashida glyphs: `seen=64`, `bowl=27`, `diag=19`) across:
+  - 100-word Urdu regression corpus (all 18 short/non-joiner protected words remained on `WordSpacing` with zero abnormal stretching: `دودھ`, `روز`, `آرزو`, `آزاد`, `ورد`, `درد`, `گرد`, `مرد`, `دیر`, `آہ`, `آرام`, `آرائش`, `اردو`, `انار`, `آدم`, `دل`, `دم`, `اب`).
+  - 60-word aerab, diagonal compound, and punctuation stress corpus (`مُحَبَّت`, `تَسْبِیح`, `تخصیص`, `نستعلیقیت`, `جامعیت`, `کتابت`, `ضبط`, `پاکستان۔`, `(مستقل)`, `"قلم"`).
+
+
 ## v3.1.0 — Real Splice Tangents & v3 Calibration by Default
 
 ### Changed

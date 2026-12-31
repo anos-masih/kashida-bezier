@@ -1,8 +1,25 @@
-# kashida-bezier (v2.0.0)
+# kashida-bezier (v3.2.0)
 
 Hybrid **Urdu, Nastaliq, Arabic, and Persian Kashida justification engine** written in pure Rust for Linux/desktop publishing (SafhaSaz and any HarfBuzz/`rustybuzz` consumer) — **no proprietary fonts bundled, no font patching**.
 
 Repository: <https://github.com/anos-masih/kashida-bezier>
+
+
+## What's New in v3.2.0
+
+- **Explicit strategy override (`JustifyOptions::force_strategy`)**: Callers can pin `Some(KashidaStrategy::NativeTatweel)` (or another tier) instead of relying solely on runtime auto-selection.
+- **Native Tatweel output (`text_with_tatweel`)**: When `AppliedStrategy::NativeTatweel` runs, the modified UTF-8 string with `U+0640` insertions is returned alongside shaped glyph outlines for consistent DOM/PDF/editor reuse.
+- **Word-wise kashida justification**: Keeps classical per-word elongation balanced without arbitrary line-wide 2-word caps.
+- **Real contour edge tangents & v3 *qat* calibration (default on)**: Inherits v3.1.0 measured *qat*, 6-*qat* *kashish*, proportional dot remap, and `site_quality()` scoring out of the box (use `KashidaConfig::legacy_v2()` for v2.3.0 behavior).
+
+### Quick Usage (Rust)
+
+```rust
+let cap = kashida_bezier::probe_font_capability(&face);
+let mut opts = kashida_bezier::JustifyOptions::default();
+opts.force_strategy = Some(kashida_bezier::KashidaStrategy::NativeTatweel);
+let res = kashida_bezier::justify_line_with_face(&face, word, target_units, &cap, &opts);
+```
 
 ## Architecture (3-Tier Automatic Waterfall)
 
@@ -11,7 +28,7 @@ Repository: <https://github.com/anos-masih/kashida-bezier>
 1. **Tier 1 — OpenType `jalt` / `swsh` alternates** (per-word UTF-8 byte ranges via `rustybuzz::Feature`)
    - Delivers genuine hand-drawn calligraphic Kashida alternates on fonts like **Gulzar** (SIL OFL) and other OpenType Nastaliq/Arabic fonts with `jalt`/`swsh`.
 2. **Tier 2 — Font-native `U+0640` (tatweel) elongation**
-   - Uses [`raqim-kashida`](https://crates.io/crates/raqim-kashida) (`arabic-nastaliq` / `arabic-naskh` / `arabic-simple`) with Urdu calligraphic guards (`الله`/`اللہ`, `لا`, `صو`/`صم`/`ضو`/`ضم`, `مو`/`می`, `شخ`/`سخ`, 2-letter word protection, *Ibarat Kaisay Likhain* `س`/`ش` rules).
+   - Uses [raqim-kashida](https://www.google.com/search?q=https%3A%2F%2Fcrates.io%2Fcrates%2Fraqim-kashida) (`arabic-nastaliq` / `arabic-naskh` / `arabic-simple`) with Urdu calligraphic guards (`الله`/`اللہ`, `لا`, `صو`/`صم`/`ضو`/`ضم`, `مو`/`می`, `شخ`/`سخ`, 2-letter word protection, *Ibarat Kaisay Likhain* `س`/`ش` rules).
    - Verifies every insertion with a HarfBuzz safe-insertion check (rejects `.notdef` tofu such as Gulzar's missing `U+0640`, rejects shrinking deltas such as Beaconhouse's `-158`).
    - Works out of the box on **Amiri**, **Noto Naskh Arabic**, **Jameel Noori Kasheeda**, and any GSUB/tatweel-capable font.
 3. **Tier 3 — Artifact-free calligraphic Bezier fallback**
